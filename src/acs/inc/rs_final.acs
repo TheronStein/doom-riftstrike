@@ -1,0 +1,152 @@
+// Resolve the time limit. Stage both formations in alternating cell order and track the survivors.
+
+#define RS_FINAL_WARN_FIRST  60          // seconds before the battle: first warning
+#define RS_FINAL_WARN_LAST   10          // and the last
+#define RS_FINAL_REROUND     10          // seconds between an empty field and the next round
+#define RS_FINAL_MSG_ID      2           // HudMessageBold id (1 = Bastion / winner messages)
+#define RS_FINAL_MSG_SECS    4.0
+
+// Time left until the Final Battle as short text: minutes, seconds in the last minute.
+function str RS_Final_LeftText (void)
+{
+	int secs = (rs_final[RS_FB_LEFT] + 34) / 35;
+	if (secs >= 60) return StrParam(d:(secs + 59) / 60, s:"m");
+	return StrParam(d:secs, s:"s");
+}
+
+// Big centred text and a sound, to everyone.
+function void RS_Final_Announce (str text, str sound)
+{
+	SetFont("BIGFONT");
+	HudMessageBold(s:text; HUDMSG_FADEOUT, RS_FINAL_MSG_ID, CR_UNTRANSLATED, 0.5, 0.3, RS_FINAL_MSG_SECS, 1.0);
+	SetFont("SMALLFONT");
+	AmbientSound(sound, 127);
+}
+
+// Living units of a team.
+function int RS_Final_Alive (int team)
+{
+	int n = 0;
+	for (int s = team * RS_SLOTS_PER_TEAM; s < (team + 1) * RS_SLOTS_PER_TEAM; s++) n += RS_Spec_Army(s);
+	return n;
+}
+
+// The rank-th active seat of a team (seat order), or RS_NO_SLOT.
+function int RS_Final_RankSlot (int team, int rank)
+{
+	for (int s = team * RS_SLOTS_PER_TEAM; s < (team + 1) * RS_SLOTS_PER_TEAM; s++)
+	{
+		if (!rs_slot_active[s]) continue;
+		if (!rank) return s;
+		rank--;
+	}
+	return RS_NO_SLOT;
+}
+
+function void RS_Final_Prepare (void)
+{
+	rs_wave_now++;
+	for (int team = 0; team < 2; team++) rs_team_st[team][RS_TS_FORM_VALUE] = RS_AI_TeamValue(team);
+}
+
+function void RS_Final_Clear (void)
+{
+	for (int tid = RS_TID_UNIT_BASE; tid < RS_TID_UNIT_BASE + RS_SLOTS * RS_TID_SLOT_SPAN; tid++) Thing_Remove(tid);
+	rs_final[RS_FB_SPAWN] = 1;
+}
+
+// Rank r of every team: cell by cell, the leading team alternating per cell, rank and round
+// (RS_Main: spawn order is the engine's tic order, so whoever spawns first acts first).
+function void RS_Final_SpawnRank (int r)
+{
+	int team, slot, c, k;
+	rs_final[RS_FB_RANK] = r;
+	for (c = 0; c < RS_CELLS; c++)
+	{
+		for (k = 0; k < 2; k++)
+		{
+			team = (c + k + r + rs_final[RS_FB_ROUND]) % 2;
+			slot = RS_Final_RankSlot(team, r);
+			if (rs_final[RS_FB_WINNER] >= 0 && team != rs_final[RS_FB_WINNER]) continue;   // the loser's army is gone
+			if (slot != RS_NO_SLOT) RS_Formation_Cell(slot, c, 0, RS_GOAL_LANE);
+		}
+	}
+}
+
+function void RS_Final_Done (void)
+{
+	int slot;
+	rs_final[RS_FB_SPAWN] = 0;
+	for (slot = 0; slot < RS_SLOTS; slot++)
+	{
+		if (rs_slot_active[slot]) RS_Wave_Log(rs_wave_now, slot, RS_Spec_Army(slot));
+	}
+	if (RS_Log_On()) Log(s:"RSLOG final-battle round=", d:rs_final[RS_FB_ROUND], s:" t=", d:Timer() / 35,
+		s:" spawned red=", d:RS_Final_Alive(RS_TEAM_RED), s:" blue=", d:RS_Final_Alive(RS_TEAM_BLUE));
+}
+
+// The clock from START to the Final Battle, then the battle rounds until a Citadel falls.
+script "RS_Final_Clock" OPEN
+{
+	int red, blue, decided;
+	str who;
+	while (RS_Setup_Pending()) Delay(1);
+	int total = RS_Time_Limit() * 60 * 35;
+	if (GetCVar("rs_test_final_secs") > 0) total = GetCVar("rs_test_final_secs") * 35;
+	rs_final[RS_FB_TOTAL] = total;
+	rs_final[RS_FB_LEFT] = total;
+	if (RS_Log_On()) Log(s:"RSLOG final-battle limit=", d:total / 35);
+	if (!total) terminate;
+	while (rs_final[RS_FB_LEFT] > 0)
+	{
+		Delay(1);
+		if (rs_winner >= 0) terminate;
+		if (!RS_SelfPlay_Paused()) rs_final[RS_FB_LEFT]--;     // dev self-play's paused clock (rs_selfplay.acs)
+		if (rs_final[RS_FB_LEFT] == RS_FINAL_WARN_FIRST * 35 || rs_final[RS_FB_LEFT] == RS_FINAL_WARN_LAST * 35)
+		{
+			RS_Final_Announce(StrParam(s:"\cgFINAL BATTLE IN ", d:rs_final[RS_FB_LEFT] / 35, s:" SECONDS\n\cjevery army spawns at once"), "misc/chat");
+			if (RS_Log_On()) Log(s:"RSLOG final-battle warn=", d:rs_final[RS_FB_LEFT] / 35);
+		}
+	}
+	rs_final[RS_FB_ROUND] = 1;     // regular waves stop (RS_Main)
+	while (rs_winner < 0)
+	{
+		if (rs_final[RS_FB_WINNER] >= 0) { }      // the winner's next attack was announced
+		else if (rs_final[RS_FB_ROUND] == 1) RS_Final_Announce("\cgFINAL BATTLE!\n\cjthe side left standing marches on", "brain/sight");
+		else RS_Final_Announce(StrParam(s:"\cgFINAL BATTLE \cj- round ", d:rs_final[RS_FB_ROUND]), "brain/sight");
+		RS_Final_Prepare();
+		for (int slot = 0; slot < RS_SLOTS; slot++)
+		{
+			if (rs_slot_active[slot] && rs_slot_player[slot] == RS_AI) { RS_AI_Turn(slot, rs_wave_now); Delay(1); }
+		}
+		RS_Final_Clear();
+		// The spawns as steps of their own (RS_Step, riftstrike.acs): a long one must not kill this clock.
+		for (int r = 0; r < RS_SLOTS_PER_TEAM; r++) { RS_Run("RS_Step", RS_STEP_FINAL_RANK, r, 0, 0); Delay(1); }
+		RS_Run("RS_Step", RS_STEP_FINAL_DONE, 0, 0, 0);
+		decided = rs_final[RS_FB_WINNER] >= 0;
+		while (rs_winner < 0)
+		{
+			Delay(35);
+			red = RS_Final_Alive(RS_TEAM_RED);
+			blue = RS_Final_Alive(RS_TEAM_BLUE);
+			if (!decided && (!red || !blue))
+			{
+				decided = 1;
+				who = "draw";
+				if (red) { who = rs_team_name[RS_TEAM_RED]; rs_final[RS_FB_WINNER] = RS_TEAM_RED; }
+				if (blue) { who = rs_team_name[RS_TEAM_BLUE]; rs_final[RS_FB_WINNER] = RS_TEAM_BLUE; }
+				if (RS_Log_On()) Log(s:"RSLOG final-battle round=", d:rs_final[RS_FB_ROUND], s:" t=", d:Timer() / 35,
+					s:" result=", s:who, s:" survivors=", d:red + blue);
+				if (red || blue) RS_Final_Announce(StrParam(s:"\cd", s:who, s:" wins the Final Battle\n\cjtheir army keeps coming until a CORE falls"), "misc/chat");
+			}
+			if (!red && !blue) break;
+		}
+		if (rs_winner >= 0) terminate;
+		if (RS_Log_On()) Log(s:"RSLOG final-battle round=", d:rs_final[RS_FB_ROUND], s:" t=", d:Timer() / 35, s:" field-empty");
+		if (rs_final[RS_FB_WINNER] >= 0)
+			RS_Final_Announce(StrParam(s:"\cj", s:rs_team_name[rs_final[RS_FB_WINNER]], s:" attacks again in ", d:RS_FINAL_REROUND, s:" s"), "misc/chat");
+		else RS_Final_Announce(StrParam(s:"\cjBoth armies fell: the Final Battle starts again in ", d:RS_FINAL_REROUND, s:" s"), "misc/chat");
+		Delay(RS_FINAL_REROUND * 35);
+		rs_final[RS_FB_ROUND]++;
+	}
+}

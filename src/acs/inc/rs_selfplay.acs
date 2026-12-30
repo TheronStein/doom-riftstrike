@@ -1,0 +1,341 @@
+// Let one tester control both sides and pause or advance the wave clock.
+
+#define RS_SP_PN       0                 // player commanding both seats; RS_SP_NONE = self-play not running
+#define RS_SP_OTHER    1                 // the other team's seat they also command
+#define RS_SP_PAUSED   2                 // 1 = the clock is paused
+#define RS_SP_STOP     3                 // 1 = stop the clock RS_SP_STOP_TICS before every wave
+#define RS_SP_STOPPED  4                 // wave number the last automatic stop was for (one stop per wave)
+#define RS_SP_SEND     5                 // 1 = send the next wave now (RS_SelfPlay_Hold)
+#define RS_SP_NONE     -1
+#define RS_SP_STOP_TICS 35
+#define RS_SP_VIRTUAL  63                // rs_test_selfplay 1: the owner when no player ever enters
+#define RS_SP_WAIT_TICS 105              // rs_test_selfplay 1: how long to wait for a real player
+
+#define RS_HIT_SP_PAUSE 40               // Command menu self-play row (RS_Hud_HitTest / RS_Hud_Press)
+#define RS_HIT_SP_SEND  41
+#define RS_HIT_SP_STOP  42
+#define RS_SP_ROW_Y     358              // inside the panel, under the status line (RS_STATUS_Y)
+#define RS_SP_PAUSE_X   196
+#define RS_SP_PAUSE_W   100
+#define RS_SP_SEND_X    304
+#define RS_SP_SEND_W    104
+#define RS_SP_STOP_X    416
+#define RS_SP_STOP_W    196
+#define RS_ID_SP        4920             // top-right status block .. RS_ID_SP + RS_ID_SP_N - 1 (free between the status bar and RS_ID_LOOK)
+#define RS_ID_SP_N      3
+
+int rs_selfplay[6] = { RS_SP_NONE, RS_NO_SLOT, 0, 0, -1, 0 };     // STOPPED -1: wave 1 (rs_wave_now 0) gets its stop too
+
+// A seat's text colour: its own colour, except Blue, which is unreadable dark on the panel and
+// the sky (light blue instead, as MATCH SETUP does).
+function str RS_SelfPlay_Color (int slot)
+{
+	if (slot == RS_SLOTS_PER_TEAM) return "\cn";       // slot 3, Blue
+	return StrParam(s:"\c[", s:rs_slot_color_name[slot], s:"]");
+}
+
+// Every seat but one is on the AI: commanding both teams is a solo test tool, so MATCH SETUP
+// offers it only then (the launcher's CVAR is the developer's own business).
+function int RS_SelfPlay_Alone (void)
+{
+	int humans = 0;
+	for (int s = 0; s < RS_SLOTS; s++) if (rs_slot_player[s] != RS_AI) humans++;
+	return humans <= 1;
+}
+
+function int RS_SelfPlay_Wanted (void)
+{
+	if (RS_Spec_Wanted()) return 0;
+	if (rs_set_both >= 0) return rs_set_both && RS_SelfPlay_Alone();
+	return GetCVar("rs_dev_selfplay") != 0;
+}
+
+// Whether self-play is running (it was asked for and its seats are claimed).
+function int RS_SelfPlay_On (void)
+{
+	return rs_selfplay[RS_SP_PN] != RS_SP_NONE;
+}
+
+// Whether player pn commands both seats.
+function int RS_SelfPlay_Owner (int pn)
+{
+	return RS_SelfPlay_On() && pn == rs_selfplay[RS_SP_PN];
+}
+
+// Whether a slot is one of the two self-play seats.
+function int RS_SelfPlay_Slot (int slot)
+{
+	if (!RS_SelfPlay_On()) return 0;
+	return slot == rs_selfplay[RS_SP_OTHER] || slot == rs_player_slot[rs_selfplay[RS_SP_PN]];
+}
+
+function int RS_SelfPlay_Paused (void)
+{
+	return RS_SelfPlay_On() && rs_selfplay[RS_SP_PAUSED];
+}
+
+// The seat whose menu player pn sees: the other seat's while its menu (M) is open, else their own.
+function int RS_SelfPlay_Menu (int pn, int slot)
+{
+	if (!RS_SelfPlay_Owner(pn)) return slot;
+	if (rs_hud_tab[rs_selfplay[RS_SP_OTHER]][RS_HS_OPEN]) return rs_selfplay[RS_SP_OTHER];
+	return slot;
+}
+
+// Starts self-play once MATCH SETUP is done and a player has a seat. Ends at once when the
+// CVAR is off: the public game never gets past the first line.
+script "RS_SelfPlay_Main" OPEN
+{
+	int pn = RS_SP_NONE, waited = 0, test = GetCVar("rs_test_selfplay"), p, own, team, s;
+	// Decided when the match starts: the host may pick "play both teams" on MATCH SETUP.
+	while (RS_Setup_Pending()) Delay(1);
+	if (!RS_SelfPlay_Wanted()) terminate;
+	while (pn == RS_SP_NONE)
+	{
+		Delay(1);
+		if (RS_Setup_Pending()) continue;
+		// The seated player: MATCH SETUP's host when there was one, else the first with a seat.
+		if (rs_setup_host >= 0 && rs_player_slot[rs_setup_host] != RS_NO_SLOT) pn = rs_setup_host;
+		for (p = 0; p < RS_MAX_PLAYERS && pn == RS_SP_NONE; p++)
+			if (PlayerInGame(p) && rs_player_slot[p] != RS_NO_SLOT) pn = p;
+		waited++;
+		// Headless test: no player ever enters (team mode starts the client as a spectator).
+		if (pn == RS_SP_NONE && test == 1 && waited >= RS_SP_WAIT_TICS)
+		{
+			pn = RS_SP_VIRTUAL;
+			rs_slot_player[0] = pn;
+			rs_player_slot[pn] = 0;
+		}
+	}
+	// Take the other team's first AI seat (their own seat is rs_player_slot[pn]).
+	own = rs_player_slot[pn];
+	team = 1 - RS_Slot_Team(own);
+	for (s = team * RS_SLOTS_PER_TEAM; s < (team + 1) * RS_SLOTS_PER_TEAM && !RS_SelfPlay_On(); s++)
+	{
+		if (!rs_slot_active[s] || rs_slot_player[s] != RS_AI) continue;
+		rs_slot_player[s] = pn;
+		rs_selfplay[RS_SP_PN] = pn;
+		rs_selfplay[RS_SP_OTHER] = s;
+		rs_selfplay[RS_SP_STOP] = GetCVar("rs_dev_selfplay") == 2;
+		if (RS_Log_On()) Log(s:"RSLOG selfplay player=", d:pn, s:" own=", d:own, s:" other=", d:s, s:" stop=", d:rs_selfplay[RS_SP_STOP]);
+	}
+	if (!RS_SelfPlay_On())
+	{
+		if (RS_Log_On()) Log(s:"RSLOG selfplay-none player=", d:pn, s:" (no AI seat on the other team)");
+		terminate;
+	}
+	if (pn != RS_SP_VIRTUAL && SetActivator(RS_TID_COMMANDER + pn))
+		Print(s:"\cfBOTH TEAMS\cj: you command ", s:RS_SelfPlay_Color(own), s:rs_slot_color_name[own],
+			s:"\cj (B) and ", s:RS_SelfPlay_Color(rs_selfplay[RS_SP_OTHER]), s:rs_slot_color_name[rs_selfplay[RS_SP_OTHER]], s:"\cj (M)");
+	if (test) ACS_NamedExecute("RS_SelfPlay_Test", 0, test);
+}
+
+// ---------------------------------------------------------------- Clock
+
+// Called every tic of the wave countdown (RS_Main). Returns 1 while the clock is paused, so
+// the countdown holds; handles the automatic stop before a wave and SEND WAVE.
+function int RS_SelfPlay_Hold (void)
+{
+	if (!RS_SelfPlay_On()) return 0;
+	if (rs_selfplay[RS_SP_SEND])
+	{
+		rs_selfplay[RS_SP_SEND] = 0;
+		rs_selfplay[RS_SP_PAUSED] = 0;
+		rs_selfplay[RS_SP_STOPPED] = rs_wave_now;
+		rs_wave_eta = 1;            // RS_Main counts it down to the spawn this tic
+		if (RS_Log_On()) Log(s:"RSLOG selfplay-send wave=", d:rs_wave_now + 1);
+		return 0;
+	}
+	if (rs_selfplay[RS_SP_STOP] && !rs_selfplay[RS_SP_PAUSED] && rs_wave_eta == RS_SP_STOP_TICS
+		&& rs_selfplay[RS_SP_STOPPED] != rs_wave_now)
+	{
+		rs_selfplay[RS_SP_STOPPED] = rs_wave_now;
+		rs_selfplay[RS_SP_PAUSED] = 1;
+		if (RS_Log_On()) Log(s:"RSLOG selfplay-stop wave=", d:rs_wave_now + 1);
+	}
+	return rs_selfplay[RS_SP_PAUSED];
+}
+
+function void RS_SelfPlay_SetPaused (int paused)
+{
+	rs_selfplay[RS_SP_PAUSED] = paused;
+	if (!paused) rs_selfplay[RS_SP_STOPPED] = rs_wave_now;     // resumed: no second stop for this wave
+	if (RS_Log_On()) Log(s:"RSLOG selfplay-pause paused=", d:paused, s:" wave=", d:rs_wave_now + 1);
+}
+
+// ---------------------------------------------------------------- Menus
+
+// M: open the other seat's menu, or close it. The activator is the player.
+function void RS_SelfPlay_ToggleMenu (int pn)
+{
+	int own = rs_player_slot[pn], other = rs_selfplay[RS_SP_OTHER];
+	if (rs_hud_tab[other][RS_HS_OPEN]) { RS_Hud_SetOpen(other, 0); return; }
+	if (rs_hud_tab[own][RS_HS_OPEN])
+	{
+		rs_hud_tab[own][RS_HS_OPEN] = 0;          // gives way without unfreezing; the other draws over it
+		rs_hud_tab[other][RS_HS_CX] = rs_hud_tab[own][RS_HS_CX];
+		rs_hud_tab[other][RS_HS_CY] = rs_hud_tab[own][RS_HS_CY];
+	}
+	rs_hud_tab[other][RS_HS_INVERT] = rs_hud_tab[own][RS_HS_INVERT];
+	RS_Hud_SetOpen(other, 1);
+}
+
+// B (RS_Input) is about to toggle the player's own menu: the other seat's menu gives way.
+function void RS_SelfPlay_Yield (int pn)
+{
+	if (!RS_SelfPlay_Owner(pn)) return;
+	int own = rs_player_slot[pn], other = rs_selfplay[RS_SP_OTHER];
+	if (!rs_hud_tab[other][RS_HS_OPEN]) return;
+	rs_hud_tab[other][RS_HS_OPEN] = 0;
+	rs_hud_tab[own][RS_HS_CX] = rs_hud_tab[other][RS_HS_CX];
+	rs_hud_tab[own][RS_HS_CY] = rs_hud_tab[other][RS_HS_CY];
+}
+
+// The self-play row of a Command menu (RS_Hud_HitTest). Returns 1 on a hit.
+function int RS_SelfPlay_HitTest (int slot, int x, int y)
+{
+	if (!RS_SelfPlay_Slot(slot)) return 0;
+	if (RS_Hud_In(x, y, RS_SP_PAUSE_X, RS_SP_ROW_Y, RS_SP_PAUSE_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_SP_PAUSE, 0); return 1; }
+	if (RS_Hud_In(x, y, RS_SP_SEND_X, RS_SP_ROW_Y, RS_SP_SEND_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_SP_SEND, 0); return 1; }
+	if (RS_Hud_In(x, y, RS_SP_STOP_X, RS_SP_ROW_Y, RS_SP_STOP_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_SP_STOP, 0); return 1; }
+	return 0;
+}
+
+// A click on the self-play row (RS_Hud_Press). Returns 1 if it was one.
+function int RS_SelfPlay_Press (int slot, int kind)
+{
+	if (!RS_SelfPlay_Slot(slot)) return 0;
+	if (kind == RS_HIT_SP_PAUSE) RS_SelfPlay_SetPaused(!rs_selfplay[RS_SP_PAUSED]);
+	else if (kind == RS_HIT_SP_SEND) rs_selfplay[RS_SP_SEND] = 1;
+	else if (kind == RS_HIT_SP_STOP) rs_selfplay[RS_SP_STOP] = !rs_selfplay[RS_SP_STOP];
+	else return 0;
+	return 1;
+}
+
+// Draws the self-play row into a Command menu (RS_Hud_Draw): whose menu this is, then the
+// clock buttons. Returns the next free text id.
+function int RS_SelfPlay_DrawMenu (int slot, int id)
+{
+	if (!RS_SelfPlay_Slot(slot)) return id;
+	str key = "B", text;
+	if (slot == rs_selfplay[RS_SP_OTHER]) key = "M";
+	RS_Hud_Text(id++, RS_LEFT_X, RS_SP_ROW_Y, StrParam(s:RS_SelfPlay_Color(slot), s:rs_slot_color_name[slot], s:" side \cu(", s:key, s:")"));
+	text = "[PAUSE CLOCK]";
+	if (rs_selfplay[RS_SP_PAUSED]) text = "\cg[RESUME CLOCK]";
+	RS_Hud_Text(id++, RS_SP_PAUSE_X, RS_SP_ROW_Y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_SP_PAUSE, 0), StrParam(s:"\cj", s:text)));
+	RS_Hud_Text(id++, RS_SP_SEND_X, RS_SP_ROW_Y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_SP_SEND, 0), "\cj[SEND WAVE NOW]"));
+	text = "\cj[STOP BEFORE EACH WAVE: \cuoff\cj]";
+	if (rs_selfplay[RS_SP_STOP]) text = "\cj[STOP BEFORE EACH WAVE: \cdon\cj]";
+	RS_Hud_Text(id++, RS_SP_STOP_X, RS_SP_ROW_Y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_SP_STOP, 0), text));
+	return id;
+}
+
+// The other seat's resources at the top right, in its colour, under any ally lines
+// (RS_Hud_Status draws the player's own seat at the top left). Once a second; activator: the player.
+function void RS_SelfPlay_Status (int pn)
+{
+	if (!RS_SelfPlay_Owner(pn)) return;
+	int own = rs_player_slot[pn], s = rs_selfplay[RS_SP_OTHER], y = RS_BAR_Y, a, id = RS_ID_SP, team = RS_Slot_Team(own);
+	for (a = team * RS_SLOTS_PER_TEAM; a < (team + 1) * RS_SLOTS_PER_TEAM; a++)
+		if (a != own && rs_slot_active[a]) y += RS_STATUS_LINE;       // RS_Hud_Status's ally lines
+	// Short lines, right-aligned: longer ones ran into the big matchup text and the Final Battle label.
+	str col = RS_SelfPlay_Color(s);
+	str income = StrParam(s:"+", d:RS_Income_PerMin(s));     // per minute, as on the left
+	if (RS_Gas_Building(s)) income = "paused";
+	str tier = StrParam(s:"T", d:rs_tier[s]);
+	if (rs_tier_research[s] > 0) tier = StrParam(s:"T", d:rs_tier[s], s:">", d:rs_tier[s] + 1);
+	str clock = "";
+	if (rs_selfplay[RS_SP_PAUSED]) clock = "\cgPAUSED";
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	RS_Hud_Put(id++, (RS_STATUS_R_X << 16) + 0.2, (y << 16) + 0.1, -1, StrParam(s:col, s:rs_slot_color_name[s], s:" \cu(M) ", s:col, s:rs_cmd_name[rs_slot_cmd[s]]));
+	RS_Hud_Put(id++, (RS_STATUS_R_X << 16) + 0.2, ((y + RS_STATUS_LINE) << 16) + 0.1, -1, StrParam(s:col, d:rs_gold[s], s:"g  ", s:income, s:"  ", s:tier, s:"  gas ", d:rs_geyser[s][0], s:"+", d:rs_geyser[s][1]));
+	RS_Hud_Put(id++, (RS_STATUS_R_X << 16) + 0.2, ((y + 2 * RS_STATUS_LINE) << 16) + 0.1, -1, StrParam(s:clock));
+}
+
+// M and the clock commands from the console (KEYCONF): 0 the other seat's menu, 1 pause or
+// resume the clock, 2 send the next wave now. Ignored unless this player runs self-play.
+script "RS_SelfPlay_Input" (int cmd) NET
+{
+	int pn = PlayerNumber();
+	if (!RS_SelfPlay_Owner(pn) || rs_setup_open) terminate;
+	if (cmd == 0) RS_SelfPlay_ToggleMenu(pn);
+	else if (cmd == 1) RS_SelfPlay_SetPaused(!rs_selfplay[RS_SP_PAUSED]);
+	else if (cmd == 2) rs_selfplay[RS_SP_SEND] = 1;
+}
+
+// The player left: the other seat goes back to the AI too (RS_Commander_Leave frees their own).
+function void RS_SelfPlay_Leave (int pn)
+{
+	if (!RS_SelfPlay_Owner(pn)) return;
+	rs_slot_player[rs_selfplay[RS_SP_OTHER]] = RS_AI;
+	rs_hud_tab[rs_selfplay[RS_SP_OTHER]][RS_HS_OPEN] = 0;
+	rs_selfplay[RS_SP_PN] = RS_SP_NONE;
+	rs_selfplay[RS_SP_OTHER] = RS_NO_SLOT;
+	rs_selfplay[RS_SP_PAUSED] = 0;
+	if (RS_Log_On()) Log(s:"RSLOG selfplay-end player=", d:pn);
+}
+
+// ---------------------------------------------------------------- Test (rs_test_selfplay)
+
+// Before every wave: buy for both seats, log it, then send the wave (test 1, through the
+// clock stop when it is on) or, for a screenshot (tests 2 and 3), open a menu once.
+script "RS_SelfPlay_Test" (int test)
+{
+	int pn = rs_selfplay[RS_SP_PN], own = rs_player_slot[pn], other = rs_selfplay[RS_SP_OTHER], wave = -1;
+	int side, slot, u, best, prev, k, price, cell, n0 = 0, n1;
+	while (RS_SelfPlay_On())
+	{
+		Delay(1);
+		if (rs_wave_now == wave) continue;
+		if (test == 1 && rs_selfplay[RS_SP_STOP] && !rs_selfplay[RS_SP_PAUSED]) continue;   // buy at the stop
+		wave = rs_wave_now;
+		// A scripted opening per seat: as many of its cheapest (own) or second-cheapest (other)
+		// buyable unit as the gold pays for, placed like the AI places; a weapons upgrade from
+		// wave 2, the next tier from wave 3.
+		for (side = 0; side < 2; side++)
+		{
+			slot = own;
+			if (side) slot = other;
+			best = -1;
+			for (k = 0; k <= side; k++)
+			{
+				prev = best;
+				best = -1;
+				for (u = 0; u < RS_UNIT_COUNT; u++)
+				{
+					if (!RS_Unit_Buyable(slot, u) || rs_unit_tab[u][RS_UT_TIER] > rs_tier[slot]) continue;
+					price = RS_Unit_Price(slot, u);
+					if (prev >= 0 && (price < RS_Unit_Price(slot, prev) || (price == RS_Unit_Price(slot, prev) && u <= prev))) continue;
+					if (best < 0 || price < RS_Unit_Price(slot, best)) best = u;
+				}
+				if (best < 0) best = prev;
+			}
+			if (wave + 1 >= 2) { if (RS_Up_Buy(slot, RS_UP_RANGED) != RS_BUY_OK) RS_Up_Buy(slot, RS_UP_MELEE); }
+			if (wave + 1 >= 3) RS_Tier_Buy(slot);
+			n1 = 0;
+			while (best >= 0 && rs_gold[slot] >= RS_Unit_Price(slot, best))
+			{
+				cell = RS_AI_FindCell(slot, best);
+				if (cell < 0 || RS_Buy(slot, best, cell) != RS_BUY_OK) break;
+				n1++;
+			}
+			if (!side) n0 = n1;
+		}
+		if (RS_Log_On()) Log(s:"RSLOG selfplay-test wave=", d:wave + 1, s:" own=", d:own, s:" bought=", d:n0, s:" gold=", d:rs_gold[own],
+			s:" other=", d:other, s:" bought=", d:n1, s:" gold=", d:rs_gold[other]);
+		if (test == 1)
+		{
+			if (wave == 1) rs_selfplay[RS_SP_SEND] = 1;                     // what SEND WAVE NOW does (once)
+			else if (rs_selfplay[RS_SP_PAUSED]) RS_SelfPlay_SetPaused(0);   // what RESUME CLOCK does
+			continue;
+		}
+		if (wave > 0 || !SetActivator(RS_TID_COMMANDER + pn)) continue;
+		if (test == 2) RS_Hud_SetOpen(own, 1);
+		else if (test == 3)
+		{
+			rs_hud_tab[other][RS_HS_PAGE] = RS_PAGE_FORM;
+			RS_SelfPlay_SetPaused(1);
+			RS_SelfPlay_ToggleMenu(pn);
+		}
+	}
+}

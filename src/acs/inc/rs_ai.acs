@@ -1,0 +1,1381 @@
+// Commander decisions. Scripted openings hand over to a doctrine that scores units,
+// scouts opposing compositions and budgets for economy, troops and technology.
+
+#define RS_AI_BUY_TRIES       40
+#define RS_AI_UPGRADE_RATIO   2       // a full board trades units up only for a unit costing this many times the one sold
+#define RS_AI_UPGRADE_SELLS   4       // units sold at most to fit one stronger unit
+#define RS_AI_STYLE_RUSH      1
+#define RS_AI_STYLE_ECON      2
+#define RS_AI_STYLE_TECH      3
+#define RS_AI_STYLE_BALANCED  4
+#define RS_AI_STYLES          4
+#define RS_AI_EASY_RESERVE    100     // gold an easy AI never spends
+#define RS_AI_BASTION_PANIC   60      // own Bastion below this % of max = under pressure
+#define RS_AI_PIVOT_WAVES     3       // pressured waves before an Economist turns Rusher
+#define RS_AI_GOAL_WAVES      2       // a saving goal must be affordable within this many waves of income
+#define RS_AI_GOAL_GIVEUP     3       // waves of saving before a goal is dropped
+#define RS_AI_SQUAD_SHARE     25      // most of a hero squad's income its tech may take while it lacks a hero (%; RS_AI_TechShare)
+#define RS_AI_DEFEND          0       // stances (RS_AI_ReadGame)
+#define RS_AI_EVEN            1
+#define RS_AI_GREEDY          2
+#define RS_AI_BEHIND_PCT      85      // own team's formation value below this % of the enemy's: defend
+#define RS_AI_AHEAD_PCT       125     // at or above this %, and not being pushed: greedy
+#define RS_AI_PUSHED_PCT      25      // being pushed: the lane balance is below -this % of all living units
+#define RS_AI_UPGRADE_ARMY    4       // a weapons/armor upgrade is worth it once the army is worth this many times its price
+#define RS_AI_GAS_PAYBACK     330
+#define RS_AI_UNITUP_ARMY     3       // a unit upgrade / ability: once the units it affects are worth this many times its price
+#define RS_AI_MORPH_EDGE      8       // a morph needs its new unit to weigh this much more than the placed one (RS_AI_Weight)
+#define RS_AI_MORPH_TURN      3       // morphs at most per turn, so units still get bought
+#define RS_AI_EARLY_GAS_WAVES 4       // the gas window stays open (unless losing) through this wave
+#define RS_AI_FIRST_GAS_ARMY  150     // a punishing or pushing AI still takes its first gas if this much gold is left for units
+#define RS_AI_DETECTOR_W      400     // weight added to its detector while the enemy's cloak goes unanswered (RS_AI_WantsDetector)
+#define RS_AI_COUNTER_W       80      // weight added when the countered units are the whole enemy army (scaled by their share)
+#define RS_AI_MASS_W          4       // weight per copy of the unit already on the board ...
+#define RS_AI_MASS_CAP        6       // ... counted up to this many copies
+
+str rs_ai_style_name[5] = { "-", "Rusher", "Economist", "Technologist", "Balanced" };
+// Per-slot AI state in one table: rs_ai_tab[slot][RS_AS_<FIELD>]. STYLE 0 = not rolled yet; GOAL unit
+// it saves for (-1 none); PRESSURE consecutive waves under pressure; SAVING waves spent saving;
+// BANK gold set aside for tech (part of rs_gold); SEEN rs_gold after the previous turn; UPTURN
+// upgrades bought (alternates weapons and armor); STANCE this turn (RS_AI_DEFEND / EVEN / GREEDY);
+// RATIO own team formation value as % of the enemy's; LANE lane balance (+ pushing, - pushed);
+// FOCUS tech category saved for next (0 geyser, 1 tier, 2 upgrade); SPAWNED the wave its formation
+// last spawned; UPDONE / DEADDONE the wave its post-spawn upgrades / its dead-wave choice were made
+// (RS_AI_Midwave).
+#define RS_AS_STYLE 0
+#define RS_AS_GOAL 1
+#define RS_AS_PRESSURE 2
+#define RS_AS_SAVING 3
+#define RS_AS_BANK 4
+#define RS_AS_SEEN 5
+#define RS_AS_UPTURN 6
+#define RS_AS_STANCE 7
+#define RS_AS_RATIO 8
+#define RS_AS_LANE 9
+#define RS_AS_FOCUS 10
+#define RS_AS_SPAWNED 11
+#define RS_AS_UPDONE 12
+#define RS_AS_DEADDONE 13
+#define RS_AS_DOCTRINE 14                 // strategy (tools/ai-strategies.toml index; RS_AI_Plan)
+#define RS_AS_ORDER 15                    // scripted build order + 1 (tools/build-orders.toml), 0 none
+#define RS_AS_PICKED 16                   // 1 = MATCH SETUP picked this seat's strategy (else the CVARs)
+#define RS_AS_PRESSED 17                  // this turn: under pressure (RS_AI_Pressured), handed from step to step
+#define RS_AS_MYWAVE 18                   // this turn: its own wave is next (with teammates)
+#define RS_AS_PUNISH 19                   // this turn: an enemy is investing in gas (punish it with army)
+#define RS_AS_NEXT 20                     // a hero squad's next hero + 1 (RS_AI_PickUnit), 0 = not drawn yet, -1 = all its gold is the tier's (RS_AI_SquadTiers)
+int rs_ai_tab[RS_SLOTS][21];
+
+#include "rs_ai_plans.acs"
+#define RS_DC_STYLE 0
+#define RS_DC_TIER_W 1
+#define RS_DC_LOW_W 2
+#define RS_DC_AIR_W 3
+#define RS_DC_MELEE_W 4
+#define RS_DC_RANGED_W 5
+#define RS_DC_MASS_W 6
+#define RS_DC_MASS_CAP 7
+#define RS_DC_GOAL_PCT 8
+#define RS_DC_MAX_GAS 9
+#define RS_DC_MAX_TIER 10
+#define RS_DC_UNITUP_X 11
+#define RS_DC_COUNTER_PCT 12
+#define RS_OI_UNIT 0                      // build-order item kinds (gen-ai-plans.py KIND_*)
+#define RS_OI_GAS 1
+#define RS_OI_TIER 2
+#define RS_OI_UPGRADE 3
+#define RS_OI_UNITUP 4
+#define RS_OI_RESEARCH 5
+
+// One field of this slot's strategy.
+function int RS_AI_Doc (int slot, int field)
+{
+	return rs_doc_tab[rs_ai_tab[slot][RS_AS_DOCTRINE]][field];
+}
+
+#define RS_AI_PLANS (RS_DOCTRINES + RS_ORDERS)   // strategy choices in MATCH SETUP order: the doctrines, then the build orders
+
+// A seat's current choice as one number (RS_AI_PlanCount order).
+function int RS_AI_PlanOf (int slot)
+{
+	if (rs_ai_tab[slot][RS_AS_ORDER]) return RS_DOCTRINES + rs_ai_tab[slot][RS_AS_ORDER] - 1;
+	return rs_ai_tab[slot][RS_AS_DOCTRINE];
+}
+
+// Set a seat's strategy from a choice number: a doctrine, or a build order (its `then`
+// doctrine plays after its last scripted wave).
+function void RS_AI_SetPlan (int slot, int plan)
+{
+	rs_ai_tab[slot][RS_AS_ORDER] = 0;
+	rs_ai_tab[slot][RS_AS_DOCTRINE] = plan;
+	if (plan >= RS_DOCTRINES)
+	{
+		rs_ai_tab[slot][RS_AS_ORDER] = plan - RS_DOCTRINES + 1;
+		rs_ai_tab[slot][RS_AS_DOCTRINE] = rs_order_tab[plan - RS_DOCTRINES][0];
+	}
+}
+
+// Short name of a choice (MATCH SETUP, RSLOG): the doctrine's, or "Order: <name>".
+function str RS_AI_PlanName (int plan)
+{
+	if (plan >= RS_DOCTRINES) return StrParam(s:"Order: ", s:rs_order_name[plan - RS_DOCTRINES]);
+	return rs_doc_name[plan];
+}
+
+// The seat's strategy at its first turn: MATCH SETUP's pick, else the team's CVARs
+// (rs_ai_doctrine_red / _blue, rs_ai_order_red / _blue: a build order wins over a doctrine).
+function void RS_AI_PlanInit (int slot)
+{
+	str team = "red";
+	if (rs_ai_tab[slot][RS_AS_PICKED]) return;
+	if (RS_Slot_Team(slot) == RS_TEAM_BLUE) team = "blue";
+	int doc = GetCVar(StrParam(s:"rs_ai_doctrine_", s:team)), order = GetCVar(StrParam(s:"rs_ai_order_", s:team));
+	RS_AI_SetPlan(slot, RS_Max(0, RS_Min(RS_DOCTRINES - 1, doc)));
+	if (order > 0 && order <= RS_ORDERS) RS_AI_SetPlan(slot, RS_DOCTRINES + order - 1);
+}
+
+// Whether a scripted build order still drives this slot at `wave` (its waves are not all done).
+function int RS_AI_OrderActive (int slot, int wave)
+{
+	int o = rs_ai_tab[slot][RS_AS_ORDER];
+	return o > 0 && wave <= rs_order_tab[o - 1][3];
+}
+
+// Buy this wave's items of the slot's build order. Every item is logged with its RS_BUY_* result.
+function void RS_AI_OrderTurn (int slot, int wave)
+{
+	int o = rs_ai_tab[slot][RS_AS_ORDER] - 1, i, item, kind, arg, count, n, cell, res, g;
+	for (i = rs_order_tab[o][1]; i < rs_order_tab[o][1] + rs_order_tab[o][2]; i++)
+	{
+		item = rs_order_items[i];
+		count = item % 64;
+		arg = (item / 64) % 1024;
+		kind = (item / 65536) % 8;
+		if (item / 524288 != wave) continue;
+		for (n = 0; n < count; n++)
+		{
+			res = RS_BUY_LOCKED;
+			if (kind == RS_OI_UNIT)
+			{
+				cell = RS_AI_FindCell(slot, arg);
+				res = RS_BUY_SPACE;
+				if (cell >= 0) res = RS_Buy(slot, arg, cell);
+			}
+			else if (kind == RS_OI_GAS)
+			{
+				g = RS_AI_GasPick(slot);
+				res = RS_BUY_MAXED;
+				if (g >= 0) res = RS_Geyser_Upgrade(slot, g);
+			}
+			else if (kind == RS_OI_TIER) res = RS_Tier_Buy(slot);
+			else if (kind == RS_OI_UPGRADE) res = RS_Up_Buy(slot, arg);
+			else if (kind == RS_OI_UNITUP) res = RS_UnitUp_Buy(slot, arg);
+			else if (kind == RS_OI_RESEARCH)
+			{
+				if (RS_Ability_Unit(slot, arg) >= 0) res = RS_Research_Buy(slot, arg);
+			}
+			if (res != RS_BUY_OK)
+			{
+				if (RS_Log_On()) Log(s:"RSLOG ai-order slot=", d:slot, s:" wave=", d:wave, s:" item=", d:i - rs_order_tab[o][1],
+					s:" kind=", d:kind, s:" arg=", d:arg, s:" result=", d:res, s:" gold=", d:rs_gold[slot]);
+				break;
+			}
+		}
+	}
+	if (RS_Log_On()) Log(s:"RSLOG ai-order slot=", d:slot, s:" wave=", d:wave, s:" done gold=", d:rs_gold[slot], s:" order=", s:rs_order_name[o]);
+}
+
+// The strategy's caps are read inline (RS_DC_MAX_GAS / RS_DC_MAX_TIER, 99 = none):
+//   RS_Geyser_Levels(slot) < RS_AI_Doc(slot, RS_DC_MAX_GAS), rs_tier[slot] < RS_AI_Doc(slot, RS_DC_MAX_TIER).
+
+int rs_ai_w[RS_UNIT_COUNT];           // this turn's unit weights (ACC has no local arrays)
+
+// Scouting results for the slot currently taking its turn (armored: Armored or Massive, any category).
+int rs_ai_enemy_total, rs_ai_enemy_air, rs_ai_enemy_melee, rs_ai_enemy_ranged, rs_ai_enemy_armored;
+int rs_ai_enemy_n[RS_UNIT_COUNT];      // living enemy units of each type (the `counters` pairs read it)
+
+function int RS_AI_Skill (void)
+{
+	if (rs_set_skill >= 0) return rs_set_skill;      // picked on the MATCH SETUP page
+	return RS_Max(0, RS_Min(2, GetCVar("rs_ai_skill")));
+}
+
+// ---------------------------------------------------------------- Scouting
+
+// Count the enemy team's living units by category (RS_UT_CAT: 0 melee, 1 ranged, 2 air).
+function void RS_AI_Scout (int team)
+{
+	int slot, tid, cat;
+	rs_ai_enemy_total = 0; rs_ai_enemy_air = 0; rs_ai_enemy_melee = 0; rs_ai_enemy_ranged = 0; rs_ai_enemy_armored = 0;
+	for (int u = 0; u < RS_UNIT_COUNT; u++) rs_ai_enemy_n[u] = 0;
+	for (slot = 0; slot < RS_SLOTS; slot++)
+	{
+		if (!rs_slot_active[slot]) continue;
+		if (RS_Slot_Team(slot) == team) continue;
+		for (tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN; tid++)
+		{
+			if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+			cat = rs_unit_tab[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_CAT];
+			rs_ai_enemy_n[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]]++;
+			rs_ai_enemy_total++;
+			rs_ai_enemy_armored += rs_unit_tab[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_ARMORED];
+			if (cat == RS_CAT_AIR) rs_ai_enemy_air++;
+			else if (cat == RS_UP_MELEE) rs_ai_enemy_melee++;
+			else rs_ai_enemy_ranged++;
+		}
+	}
+}
+
+// Under pressure: our Bastion is badly hurt or gone. (Losing the middle does not count:
+// it flips back and forth all match, and counting it kept every AI from ever teching.)
+function int RS_AI_Pressured (int slot)
+{
+	int team = RS_Slot_Team(slot);
+	if (rs_team_st[team][RS_TS_BASTION_DOWN]) return 1;
+	if (GetActorProperty(RS_Tid_Bas(team), APROP_Health) * 100 < rs_team_st[team][RS_TS_BASTION_MAX] * RS_AI_BASTION_PANIC) return 1;
+	return 0;
+}
+
+// ---------------------------------------------------------------- Reading the game (stance)
+
+// Gold value of a slot's formation: what spawns every time its wave comes up.
+function int RS_AI_FormValue (int slot)
+{
+	int c, u, v = 0;
+	for (c = 0; c < RS_CELLS; c++)
+	{
+		u = rs_form[slot][c];
+		if (u >= 0) v += rs_unit_tab[u][RS_UT_COST];
+	}
+	return v;
+}
+
+function int RS_AI_TeamValue (int team)
+{
+	int s, v = 0;
+	for (s = team * RS_SLOTS_PER_TEAM; s < (team + 1) * RS_SLOTS_PER_TEAM; s++)
+		if (rs_slot_active[s]) v += RS_AI_FormValue(s);
+	return v;
+}
+
+// Lane balance for a team: its living units in the enemy half minus enemy units in its half.
+// Positive = this team is pushing, negative = it is being pushed. Also counts every living
+// unit into rs_ai_alive, so callers can judge the balance relative to the armies' size.
+int rs_ai_alive;
+function int RS_AI_LaneBalance (int team)
+{
+	int slot, tid, x, mine = 0, theirs = 0, dir = RS_Team_Dir(team);
+	rs_ai_alive = 0;
+	for (slot = 0; slot < RS_SLOTS; slot++)
+	{
+		for (tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN; tid++)
+		{
+			if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+			rs_ai_alive++;
+			x = (GetActorX(tid) >> 16) * dir;     // > 0: in this team's attacking half
+			if (RS_Slot_Team(slot) == team) { if (x > 0) mine++; }
+			else if (x < 0) theirs++;
+		}
+	}
+	return mine - theirs;
+}
+
+function int RS_AI_ReadGame (int slot)
+{
+	int team = RS_Slot_Team(slot), enemy = 1 - team;
+	int mine = rs_team_st[team][RS_TS_FORM_VALUE], theirs = rs_team_st[enemy][RS_TS_FORM_VALUE];
+	int lane = RS_AI_LaneBalance(team);
+	rs_ai_tab[slot][RS_AS_RATIO] = mine * 100 / RS_Max(1, theirs);
+	if (!mine && !theirs) rs_ai_tab[slot][RS_AS_RATIO] = 100;
+	rs_ai_tab[slot][RS_AS_LANE] = lane;
+	if (RS_AI_Pressured(slot)) return RS_AI_DEFEND;
+	if (rs_ai_tab[slot][RS_AS_RATIO] < RS_AI_BEHIND_PCT) return RS_AI_DEFEND;
+	if (lane * 100 < -RS_AI_PUSHED_PCT * RS_Max(1, rs_ai_alive)) return RS_AI_DEFEND;
+	if (rs_ai_tab[slot][RS_AS_RATIO] >= RS_AI_AHEAD_PCT && lane >= 0) return RS_AI_GREEDY;
+	return RS_AI_EVEN;
+}
+
+// ---------------------------------------------------------------- Economy and tech by personality
+
+function int RS_AI_GasTarget (int slot, int wave)
+{
+	int style = rs_ai_tab[slot][RS_AS_STYLE];
+	if (style == RS_AI_STYLE_ECON) return RS_Min(RS_GEYSERS * RS_GEYSER_MAX, wave + 1);
+	if (style == RS_AI_STYLE_RUSH)
+	{
+		if (wave >= 10) return 3;
+		if (wave >= 6) return 2;
+		return 1;
+	}
+	if (wave >= 8) return 4;
+	if (wave >= 5) return 3;
+	if (wave >= 2) return 2;
+	return 1;
+}
+
+// The geyser to level next: the lowest one not building and not maxed; -1 for none.
+function int RS_AI_GasPick (int slot)
+{
+	int g, best = -1;
+	for (g = 0; g < RS_GEYSERS; g++)
+	{
+		if (rs_gas_left[slot][g] > 0 || rs_geyser[slot][g] >= RS_GEYSER_MAX) continue;
+		if (best < 0 || rs_geyser[slot][g] < rs_geyser[slot][best]) best = g;
+	}
+	return best;
+}
+
+function int RS_AI_TierTarget (int slot, int wave)
+{
+	int style = rs_ai_tab[slot][RS_AS_STYLE];
+	if (style == RS_AI_STYLE_TECH)
+	{
+		if (wave >= 9) return 3;
+		if (wave >= 6) return 3;
+		if (wave >= 4) return 3;
+		if (wave >= 2) return 2;
+		return 1;
+	}
+	if (style == RS_AI_STYLE_RUSH)
+	{
+		if (wave >= 15) return 3;
+		if (wave >= 9) return 3;
+		if (wave >= 4) return 2;
+		return 1;
+	}
+	if (wave >= 12) return 3;
+	if (wave >= 9) return 3;
+	if (wave >= 6) return 3;
+	if (wave >= 3) return 2;
+	return 1;
+}
+
+// The upgrade the AI wants next: weapons for the category most of its formation uses,
+// alternating with the matching armor. A melee-heavy formation splits the armor turns between
+// Ground Armor and Melee Carapace, and takes Melee Frenzy once it has Melee Weapons 1.
+function int RS_AI_UpgradePick (int slot, int wave)
+{
+	// ACC has no local arrays, so the three category counts are scalars.
+	int melee = 0, ranged = 0, air = 0, c, u, best = RS_UP_RANGED, top;
+	for (c = 0; c < RS_CELLS; c++)
+	{
+		u = rs_form[slot][c];
+		if (u < 0) continue;
+		if (rs_unit_tab[u][RS_UT_CAT] == RS_UP_MELEE) melee++;
+		else if (rs_unit_tab[u][RS_UT_CAT] == RS_UP_AIR) air++;
+		else ranged++;
+	}
+	top = ranged;
+	if (melee > top) { best = RS_UP_MELEE; top = melee; }
+	if (air > top) best = RS_UP_AIR;
+	if (best == RS_UP_MELEE && !rs_up[slot][RS_UP_FRENZY] && rs_up[slot][RS_UP_MELEE] && wave % 2) return RS_UP_FRENZY;
+	if (wave % 2) return best;
+	if (best == RS_UP_AIR) return RS_UP_AARMOR;
+	if (best == RS_UP_MELEE && (wave / 2) % 2) return RS_UP_CARAPACE;
+	return RS_UP_GARMOR;
+}
+
+// Share (%) of each turn's new income the AI puts into its tech bank.
+function int RS_AI_TechShare (int slot)
+{
+	int style = rs_ai_tab[slot][RS_AS_STYLE], share = 45;
+	if (style == RS_AI_STYLE_RUSH) share = 25;
+	else if (style == RS_AI_STYLE_ECON) share = 50;
+	else if (style == RS_AI_STYLE_TECH) share = 60;
+	if (rs_ai_tab[slot][RS_AS_STANCE] == RS_AI_GREEDY) share = RS_Min(80, share + 30);
+	if (RS_AI_Skill() == 0) share = share * 2 / 3;
+	// A hero squad that has not one of each hero yet: its heroes cost three to five waves of
+	// income each, so tech takes a small share until they stand.
+	if (RS_AI_Squad(slot)) { if (RS_AI_SquadLacks(slot)) share = RS_Min(share, RS_AI_SQUAD_SHARE); }
+	return share;
+}
+
+// A hero commander (units.toml hero_cap) with no hero left to place at its tier: every hero of
+// the tier stands, or the squad is full. Its gold then has nowhere to go but tech and gear.
+function int RS_AI_SquadWaits (int slot)
+{
+	int u;
+	if (!rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_HEROCAP]) return 0;
+	for (u = 0; u < RS_UNIT_COUNT; u++)
+	{
+		if (!RS_Unit_Buyable(slot, u)) continue;
+		if (rs_unit_tab[u][RS_UT_TIER] > rs_tier[slot]) continue;
+		if (!RS_Unit_Limit(slot, u)) return 0;
+	}
+	return 1;
+}
+
+function int RS_AI_UnitUpPays (int slot, int up)
+{
+	if (rs_unit_tab[rs_unitup_tab[up][RS_UU_UNIT]][RS_UT_LIMIT] & RS_UL_UNIQUE) return 1;
+	return RS_AI_Doc(slot, RS_DC_UNITUP_X);
+}
+
+function int RS_AI_UnitTechPick (int slot)
+{
+	int up, a, cost, value, score, best = -1, top = 0;
+	for (a = 0; a < RS_ABILITY_COUNT; a++)
+	{
+		if (rs_research[slot][a] || RS_Ability_Unit(slot, a) < 0) continue;
+		cost = rs_ability_cost[a];
+		value = RS_Field_Value(slot, -1, a);
+		if (!value || value < cost) continue;   // 1x: see above
+		score = value * 100 / RS_Max(1, cost);
+		if (score > top) { top = score; best = RS_UNITUP_COUNT + a; }
+	}
+	if (best >= 0) return best;
+	for (up = 0; up < RS_UNITUP_COUNT; up++)
+	{
+		if (rs_unitup[slot][up] || rs_unitup_tab[up][RS_UU_INTO] >= 0) continue;
+		if (!RS_UnitUp_Allowed(slot, up)) continue;
+		if (rs_tier[slot] < RS_UnitUp_Tier(up)) continue;
+		cost = RS_UnitUp_Price(slot, up);
+		value = RS_Field_Value(slot, up, -1);
+		if (!value || value < RS_AI_UnitUpPays(slot, up) * cost) continue;
+		score = value * 100 / RS_Max(1, cost);
+		if (score > top) { top = score; best = up; }
+	}
+	return best;
+}
+
+// The price of a RS_AI_UnitTechPick result.
+function int RS_AI_UnitTechCost (int slot, int pick)
+{
+	if (pick < RS_UNITUP_COUNT) return RS_UnitUp_Price(slot, pick);
+	return rs_ability_cost[pick - RS_UNITUP_COUNT];
+}
+
+function int RS_AI_TechExtra (int slot, int budget)
+{
+	int up, a, cost, value, pays = RS_AI_Doc(slot, RS_DC_UNITUP_X), hold = 0;
+	// A hero is unique, so its value never grows to several times its gear's price: a hero
+	// commander buys gear at once, but only while no hero waits to be placed (heroes first).
+	if (rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_HEROCAP]) { pays = 1; hold = !RS_AI_SquadWaits(slot); }
+	for (a = 0; a < RS_ABILITY_COUNT; a++)
+	{
+		if (rs_research[slot][a]) continue;
+		if (RS_Ability_Unit(slot, a) < 0) continue;
+		cost = rs_ability_cost[a];
+		value = RS_Field_Value(slot, -1, a);
+		if (!value || value < cost) continue;   // 1x, as RS_AI_UnitTechPick
+		if (cost > budget) return 0;   // keep the gold for it
+		if (RS_Research_Buy(slot, a) == RS_BUY_OK) return cost;
+	}
+	for (up = 0; up < RS_UNITUP_COUNT && !hold; up++)
+	{
+		if (rs_unitup[slot][up]) continue;
+		if (!RS_UnitUp_Allowed(slot, up)) continue;
+		cost = RS_UnitUp_Price(slot, up);
+		if (cost > budget) continue;
+		value = RS_Field_Value(slot, up, -1);
+		if (!value) continue;                                    // locked: none placed
+		if (rs_unitup_tab[up][RS_UU_INTO] < 0 && value < RS_Min(pays, RS_AI_UnitUpPays(slot, up)) * cost) continue;
+		if (RS_UnitUp_Buy(slot, up) == RS_BUY_OK) return cost;
+	}
+	return 0;
+}
+
+// Whether now is a good time for this slot's next geyser level (Direct Strike advice: the
+// first gas is cheap and early; after it, gas while your team holds the middle, after the
+// enemy Bastion falls, or when clearly ahead; never while the middle is lost or still neutral).
+function int RS_AI_GasWindow (int slot, int wave)
+{
+	int team = RS_Slot_Team(slot);
+	if (RS_Geyser_Levels(slot) == 0) return 1;
+	if (wave <= RS_AI_EARLY_GAS_WAVES) return 1;               // early: gas whenever not losing
+	if (rs_ai_tab[slot][RS_AS_STANCE] == RS_AI_GREEDY) return 1;
+	if (rs_team_st[1 - team][RS_TS_BASTION_DOWN]) return 1;
+	return rs_mid_team == team;
+}
+
+// Whether an enemy of this team has just invested in its economy instead of its army: its
+// income is paused by a geyser build. That is the moment to punish.
+function int RS_AI_EnemyInvesting (int team)
+{
+	for (int s = 0; s < RS_SLOTS; s++)
+	{
+		if (!rs_slot_active[s] || RS_Slot_Team(s) == team) continue;
+		if (RS_Gas_Building(s)) return 1;
+	}
+	return 0;
+}
+
+// The cost of the next item the AI wants in tech category `cat` (0 geyser, 1 tier, 2
+// weapons/armor upgrade), or 0 if that category wants nothing now.
+function int RS_AI_TechCost (int slot, int wave, int cat)
+{
+	int g, k, lvl;
+	// Greedy: the economy and tech run ahead of the personality's schedule.
+	if (rs_ai_tab[slot][RS_AS_STANCE] == RS_AI_GREEDY) wave += 4;
+	if (cat != 1) { if (RS_AI_SquadTiers(slot)) return 0; }               // a hero squad's tier comes first
+	if (cat == 0)
+	{
+		if (rs_ai_tab[slot][RS_AS_STANCE] == RS_AI_DEFEND) return 0;      // no greed while losing
+		if (RS_AI_GasPick(slot) < 0) return 0;                            // both building or maxed
+		if (RS_Geyser_Levels(slot) >= RS_AI_Doc(slot, RS_DC_MAX_GAS)) return 0;   // the strategy's cap
+		// A geyser no longer pays for itself before the Final Battle (rs_final.acs): the gold goes to the army.
+		if (rs_final[RS_FB_TOTAL] && rs_final[RS_FB_LEFT] < RS_AI_GAS_PAYBACK * 35) return 0;
+		if (!RS_AI_GasWindow(slot, wave)) return 0;
+		if (RS_Geyser_Levels(slot) < RS_AI_GasTarget(slot, wave)) return RS_Geyser_Cost(slot);
+		return 0;
+	}
+	if (cat == 1)
+	{
+		if (rs_tier_research[slot] > 0) return 0;                         // already researching
+		if (rs_tier[slot] >= RS_AI_Doc(slot, RS_DC_MAX_TIER)) return 0;          // the strategy's cap
+		if (rs_tier[slot] < RS_AI_TierTarget(slot, wave)) return rs_tier_cost[rs_tier[slot] + 1];
+		if (RS_AI_SquadTiers(slot)) return rs_tier_cost[rs_tier[slot] + 1];   // its next heroes are a tier up
+		// A hero squad with room left and every hero of its tier placed: the next tier now.
+		if (rs_tier[slot] < RS_TIER_MAX && RS_AI_SquadWaits(slot)
+			&& RS_Hero_Count(slot) < rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_HEROCAP]) return rs_tier_cost[rs_tier[slot] + 1];
+		return 0;
+	}
+	if (wave < 3) return 0;
+	k = RS_AI_UpgradePick(slot, rs_ai_tab[slot][RS_AS_UPTURN]);
+	lvl = rs_up[slot][k] + 1;
+	if (lvl > RS_Up_Levels(k)) return 0;
+	if (rs_tier[slot] < rs_up_tier_req[lvl]) return 0;    // locked by tier: not saved for
+	return rs_up_cost[lvl];
+}
+
+// One step of the tech plan, paid from `budget`. The focus rotates geyser -> tier -> upgrade
+// -> unit upgrade / research (RS_AI_UnitTechPick) so all four advance (a geysers-first list spent every turn's bank on geysers and never
+// reached a tier). Returns the gold spent; 0 when nothing is wanted; -1 when the focused
+// item costs more than the budget (keep saving for it).
+function int RS_AI_TechStep (int slot, int wave, int budget)
+{
+	int k, cat, cost, g, pick = -1;
+	for (k = 0; k < 4; k++)
+	{
+		cat = (rs_ai_tab[slot][RS_AS_FOCUS] + k) % 4;
+		if (cat == 3)
+		{
+			cost = 0;
+			if (wave >= 3 && !RS_AI_SquadTiers(slot)) pick = RS_AI_UnitTechPick(slot);
+			if (pick >= 0) cost = RS_AI_UnitTechCost(slot, pick);
+		}
+		else cost = RS_AI_TechCost(slot, wave, cat);
+		if (!cost) continue;
+		if (cost > budget) return -1;
+		if (cat == 3)
+		{
+			if (pick < RS_UNITUP_COUNT) g = RS_UnitUp_Buy(slot, pick);
+			else g = RS_Research_Buy(slot, pick - RS_UNITUP_COUNT);
+			if (g != RS_BUY_OK)
+			{
+				// Refused with the gold there (should not happen: the pick checks the same rules):
+				// move on, or the rotation would wait on it forever.
+				rs_ai_tab[slot][RS_AS_FOCUS] = 0;
+				return 0;
+			}
+		}
+		else if (cat == 0)
+		{
+			if (RS_Geyser_Upgrade(slot, RS_AI_GasPick(slot)) != RS_BUY_OK) return -1;
+		}
+		else if (cat == 1) { if (RS_Tier_Buy(slot) != RS_BUY_OK) return -1; }
+		else
+		{
+			if (RS_Up_Buy(slot, RS_AI_UpgradePick(slot, rs_ai_tab[slot][RS_AS_UPTURN])) != RS_BUY_OK) return -1;
+			rs_ai_tab[slot][RS_AS_UPTURN]++;
+		}
+		rs_ai_tab[slot][RS_AS_FOCUS] = (cat + 1) % 4;
+		return cost;
+	}
+	if (wave >= 3) return RS_AI_TechExtra(slot, budget);
+	return 0;
+}
+
+// ---------------------------------------------------------------- Unit choice
+
+// Whether this slot's formation already holds `unit`.
+function int RS_AI_HasUnit (int slot, int unit)
+{
+	for (int c = 0; c < RS_CELLS; c++)
+		if (rs_form[slot][c] == unit) return 1;
+	return 0;
+}
+
+function int RS_AI_FrontWeight (int slot, int unit, int w, int skill)
+{
+	int total = RS_Max(1, rs_ai_enemy_total), ground = rs_ai_enemy_melee + rs_ai_enemy_ranged;
+	int have_macil = RS_AI_HasUnit(slot, RS_U_MACIL);
+	if (unit == RS_U_REBEL || unit == RS_U_TURNCOAT) { if (rs_tier[slot] <= 1) w += 15; }
+	if (unit == RS_U_TURNCOAT && skill >= 1 && rs_ai_enemy_melee * 100 >= total * 40) w += 15;
+	if (unit == RS_U_SECDRONE)
+	{
+		if (skill >= 1 && rs_ai_enemy_air * 100 >= total * 25) w += 10;
+		else w = w / 3;
+	}
+	if (unit == RS_U_GRENADIER && skill >= 1)
+	{
+		if (ground >= 8 && rs_ai_enemy_air * 100 < total * 25) w += 20;
+		if (rs_ai_enemy_air * 100 >= total * 40) w = w / 3;
+	}
+	if (unit == RS_U_MAULERREBEL && skill >= 1 && rs_ai_enemy_armored * 100 >= total * 30) w += 20;
+	if (unit == RS_U_FLAMER && skill >= 1 && rs_ai_enemy_melee * 100 >= total * 40) w += 15;
+	if (unit == RS_U_MACIL)
+	{
+		if (have_macil) return 0;
+		w += 60;
+	}
+	if (unit == RS_U_PALADIN && !have_macil && rs_tier[slot] >= 3) w = w / 2;
+	return w;
+}
+
+// Copies of `unit` on this slot's board.
+function int RS_AI_Count (int slot, int unit)
+{
+	int n = 0;
+	for (int c = 0; c < RS_CELLS; c++) if (rs_form[slot][c] == unit) n++;
+	return n;
+}
+
+#define RS_AI_MAUL_FODDER 6
+#define RS_AI_MAUL_FODDER_RITE 2   // more Golem Ghosts kept per Blood Disciple (its Blood Rite eats them too)
+function int RS_AI_MaulWeight (int slot, int unit, int w)
+{
+	int have = RS_AI_HasUnit(slot, RS_U_HIGHLORD);
+	if (unit == RS_U_HIGHLORD)
+	{
+		if (have) return 0;
+		return w + 300;
+	}
+	if (!have) return RS_Max(1, w / 4);
+	if (unit == RS_U_GOLEMGHOST)
+	{
+		if (RS_AI_Count(slot, unit) < RS_AI_MAUL_FODDER + RS_AI_MAUL_FODDER_RITE * RS_AI_Count(slot, RS_U_BLOODDISCIPLE)) w += 150;
+	}
+	return w;
+}
+
+// Commander units the AI keeps one of and never sells: Macil, the Maulotaur Highlord.
+function int RS_AI_OneOnly (int unit)
+{
+	return unit == RS_U_MACIL || unit == RS_U_HIGHLORD;
+}
+
+function int RS_AI_CompWeight (int slot, int unit, int skill)
+{
+	int w = 0, i, pair, counter, target, variant;
+	if (skill >= 1 && rs_ai_enemy_total > 0)
+	{
+		variant = RS_Unit_Variant(slot, unit);      // once: ACC evaluates both sides of &&, every pair called it
+		for (i = 0; i < RS_AI_COUNTER_PAIRS; i++)
+		{
+			pair = rs_ai_counter[i];
+			counter = pair / 1024;
+			target = pair % 1024;
+			if (counter != unit && counter != variant) continue;
+			w += RS_AI_COUNTER_W * rs_ai_enemy_n[target] / rs_ai_enemy_total;
+		}
+		w = w * RS_AI_Doc(slot, RS_DC_COUNTER_PCT) / 100;
+	}
+	return w + RS_AI_Doc(slot, RS_DC_MASS_W) * RS_Min(RS_AI_Count(slot, unit), RS_AI_Doc(slot, RS_DC_MASS_CAP));
+}
+
+// Detection (rs_cloak.acs): 1 = this AI should buy its detector now. Its team has faced cloaked
+// units, has no detector alive, and this board holds none (one a board: detection is team-wide).
+function int RS_AI_WantsDetector (int slot)
+{
+	int c, u, team = RS_Slot_Team(slot);
+	if (!rs_cloak_tab[team][RS_CK_MET] || rs_cloak_tab[team][RS_CK_DET] > 0) return 0;
+	for (c = 0; c < RS_CELLS; c++)
+	{
+		u = rs_form[slot][c];
+		if (u < 0) continue;
+		if (rs_unit_tab[u][RS_UT_TYPES] & RS_TYPE_DETECTOR) return 0;
+	}
+	return 1;
+}
+
+function int RS_AI_DetectorGoal (int slot)
+{
+	int u, best = -1;
+	if (RS_AI_Skill() < 1) return -1;
+	if (!RS_AI_WantsDetector(slot)) return -1;
+	for (u = 0; u < RS_UNIT_COUNT; u++)
+	{
+		if (!(rs_unit_tab[u][RS_UT_TYPES] & RS_TYPE_DETECTOR)) continue;
+		if (!RS_Unit_Buyable(slot, u)) continue;
+		if (rs_unit_tab[u][RS_UT_TIER] > rs_tier[slot]) continue;
+		if (RS_Unit_Limit(slot, u)) continue;
+		if (best < 0) best = u;
+		else if (RS_Unit_Price(slot, u) < RS_Unit_Price(slot, best)) best = u;
+	}
+	return best;
+}
+
+// How much this AI wants a unit right now (0 = never). Personality, counters, front-line
+// need and a random jitter, so the same situation does not always give the same buy.
+function int RS_AI_Weight (int slot, int unit, int front_have, int total_have)
+{
+	int style = rs_ai_tab[slot][RS_AS_STYLE], tier = rs_unit_tab[unit][RS_UT_TIER], cat = rs_unit_tab[unit][RS_UT_CAT];
+	int w = 10 + Random(0, 12), skill = RS_AI_Skill();
+
+	if (style == RS_AI_STYLE_RUSH) { if (tier <= 2) w += 25; }
+	else if (style == RS_AI_STYLE_TECH) w += 12 * tier;
+	else w += 6 * tier;
+
+	// Counters (normal and hard). Melee cannot hit flyers.
+	if (skill >= 1)
+	{
+		if (rs_ai_enemy_total > 0)
+		{
+			if (rs_ai_enemy_air * 100 >= rs_ai_enemy_total * 25)
+			{
+				if (cat == RS_UP_MELEE) w = w / 4;
+				else w += 10 * skill;
+			}
+			if (rs_ai_enemy_melee * 100 >= rs_ai_enemy_total * 50)
+			{
+				if (rs_unit_tab[unit][RS_UT_FRONT]) w += 8 * skill;
+				if (cat == RS_UP_RANGED) w += 4 * skill;
+			}
+		}
+	}
+	w += RS_AI_CompWeight(slot, unit, skill);
+	// The strategy's leanings (tools/ai-strategies.toml): per tier, cheap units, categories.
+	w += RS_AI_Doc(slot, RS_DC_TIER_W) * tier;
+	if (tier <= 1) w += RS_AI_Doc(slot, RS_DC_LOW_W);
+	if (cat == RS_UP_AIR) w += RS_AI_Doc(slot, RS_DC_AIR_W);
+	else if (cat == RS_UP_MELEE) w += RS_AI_Doc(slot, RS_DC_MELEE_W);
+	else w += RS_AI_Doc(slot, RS_DC_RANGED_W);
+	// Keep a front line: about a third of the army should be tanks.
+	if (rs_unit_tab[unit][RS_UT_FRONT])
+	{
+		if (front_have * 3 < total_have + 1) w += 15;
+	}
+	if (rs_slot_cmd[slot] == RS_CMD_MACIL)
+	{
+		w = RS_AI_FrontWeight(slot, unit, w, skill);
+		if (w <= 0) return 0;
+	}
+	if (rs_slot_cmd[slot] == RS_CMD_MAULOTAUR)
+	{
+		w = RS_AI_MaulWeight(slot, unit, w);
+		if (w <= 0) return 0;
+	}
+	// Cloak unanswered (normal and hard): the detector before anything else. Nested: ACC evaluates both sides of &&.
+	if (skill >= 1 && (rs_unit_tab[unit][RS_UT_TYPES] & RS_TYPE_DETECTOR))
+	{
+		if (RS_AI_WantsDetector(slot)) w += RS_AI_DETECTOR_W;
+	}
+	return RS_Max(1, w);
+}
+
+// Weighted random pick among units this slot can buy now, or -1.
+function int RS_AI_PickUnit (int slot, int budget)
+{
+	int u, w, sum = 0, roll, c, front_have = 0, total_have = 0;
+	for (c = 0; c < RS_CELLS; c++)
+	{
+		u = rs_form[slot][c];
+		if (u < 0) continue;
+		total_have++;
+		if (rs_unit_tab[u][RS_UT_FRONT]) front_have++;
+	}
+	// The half-price first hero (units.toml first_half): the dearest hero of the tier, so the
+	// discount counts; the gold is kept until it pays for that one.
+	if (rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_FIRSTHALF] && !rs_hero_used[slot])
+	{
+		c = -1;
+		for (u = 0; u < RS_UNIT_COUNT; u++)
+		{
+			if (!(rs_unit_tab[u][RS_UT_LIMIT] & RS_UL_HERO)) continue;
+			if (!RS_Unit_Buyable(slot, u)) continue;
+			if (rs_unit_tab[u][RS_UT_TIER] > rs_tier[slot]) continue;
+			if (RS_Unit_Limit(slot, u)) continue;
+			if (c < 0) c = u;
+			else if (rs_unit_tab[u][RS_UT_COST] > rs_unit_tab[c][RS_UT_COST]) c = u;
+		}
+		if (c >= 0)
+		{
+			if (RS_Unit_Price(slot, c) > budget) return -1;
+			return c;
+		}
+	}
+	int squad = 0, lacks = 0;
+	if (rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_FIRSTHALF]) squad = rs_hero_used[slot];
+	if (squad) lacks = RS_AI_SquadLacks(slot);                // one of each before a second of any
+	c = rs_ai_tab[slot][RS_AS_NEXT] - 1;
+	if (squad && c >= 0)
+	{
+		if (RS_Unit_Buyable(slot, c) && rs_unit_tab[c][RS_UT_TIER] <= rs_tier[slot] && !RS_Unit_Limit(slot, c))
+		{
+			if (RS_Unit_Price(slot, c) > budget) return -1;       // still saving for it
+			rs_ai_tab[slot][RS_AS_NEXT] = 0;
+			return c;
+		}
+	}
+	for (u = 0; u < RS_UNIT_COUNT; u++)
+	{
+		rs_ai_w[u] = 0;
+		if (!RS_Unit_Buyable(slot, u)) continue;
+		if (rs_unit_tab[u][RS_UT_TIER] > rs_tier[slot]) continue;
+		if (!squad && RS_Unit_Price(slot, u) > budget) continue;
+		if (RS_Unit_Limit(slot, u)) continue;                // a placed unique unit, or the hero cap reached
+		if (lacks) { if (RS_AI_HasUnit(slot, u)) continue; }
+		rs_ai_w[u] = RS_AI_Weight(slot, u, front_have, total_have);
+		sum += rs_ai_w[u];
+	}
+	if (sum <= 0) return -1;
+	// Walk the weights rolled above (stored, because each roll carries random jitter).
+	roll = Random(0, sum - 1);
+	for (u = 0; u < RS_UNIT_COUNT; u++)
+	{
+		w = rs_ai_w[u];
+		if (w <= 0) continue;
+		if (roll < w) break;
+		roll -= w;
+	}
+	if (u >= RS_UNIT_COUNT) return -1;
+	if (squad && RS_Unit_Price(slot, u) > budget)
+	{
+		rs_ai_tab[slot][RS_AS_NEXT] = u + 1;
+		if (RS_Log_On()) Log(s:"RSLOG ai-squad slot=", d:slot, s:" next=", s:rs_unit_name[u], s:" price=", d:RS_Unit_Price(slot, u), s:" budget=", d:budget);
+		return -1;
+	}
+	return u;
+}
+
+// Gold this slot will have within RS_AI_GOAL_WAVES waves: the most it should save for.
+// Uses the unpaused rate: RS_Income_PerMin reads 0 during a geyser build's few seconds of
+// pause, which made every goal look out of reach right after a geyser upgrade.
+function int RS_AI_Reach (int slot)
+{
+	int per_min = RS_INCOME_PER_MIN * (100 + RS_Income_Pct(slot)) / 100;
+	return rs_gold[slot] + per_min * RS_Wave_Seconds() * RS_AI_GOAL_WAVES / 60;
+}
+
+// The most expensive unit this slot can realistically save for: unlocked, and affordable
+// within RS_AI_GOAL_WAVES waves of its current income. -1 if none.
+function int RS_AI_GoalUnit (int slot)
+{
+	int u, best = -1;
+	int reach = RS_AI_Reach(slot);
+	for (u = 0; u < RS_UNIT_COUNT; u++)
+	{
+		if (!RS_Unit_Buyable(slot, u)) continue;
+		if (rs_unit_tab[u][RS_UT_TIER] > rs_tier[slot]) continue;
+		if (RS_Unit_Price(slot, u) > reach) continue;
+		if (RS_AI_OneOnly(u) && RS_AI_HasUnit(slot, u)) continue;   // one Macil, one Highlord at a time
+		if (RS_Unit_Limit(slot, u)) continue;                // nothing to save for: it cannot be placed
+		if (best < 0) best = u;
+		else if (RS_Unit_Price(slot, u) > RS_Unit_Price(slot, best)) best = u;
+	}
+	return best;
+}
+
+// ---------------------------------------------------------------- Placement
+
+// The k-th column in centre-out order (centre, left of centre, right of centre, ...).
+function int RS_AI_Col (int k)
+{
+	int centre = RS_GRID_COLS / 2;
+	if (k % 2) return centre - (k + 1) / 2;
+	return centre + k / 2;
+}
+
+function int RS_AI_FindCell (int slot, int unit)
+{
+	int r, k, row, col, cell;
+	for (r = 0; r < RS_GRID_ROWS; r++)
+	{
+		// Tanks fill from the front row, everyone else from the back. Macil stands in the
+		// second row, behind his front line and among his army (his aura reaches 384).
+		row = r;
+		if (!rs_unit_tab[unit][RS_UT_FRONT]) row = RS_GRID_ROWS - 1 - r;
+		if (unit == RS_U_MACIL) row = (r + 1) % RS_GRID_ROWS;
+		for (k = 0; k < RS_GRID_COLS; k++)
+		{
+			col = RS_AI_Col(k);
+			if (col < 0 || col >= RS_GRID_COLS) continue;
+			cell = row * RS_GRID_COLS + col;
+			if (RS_Grid_Fits(slot, unit, cell)) return cell;
+		}
+	}
+	return -1;
+}
+
+function int RS_AI_HeroWaits (int slot)
+{
+	if (rs_slot_cmd[slot] != RS_CMD_MAULOTAUR) return 0;
+	if (RS_AI_HasUnit(slot, RS_U_HIGHLORD)) return 0;
+	if (!RS_Unit_Buyable(slot, RS_U_HIGHLORD)) return 0;
+	if (RS_Unit_Limit(slot, RS_U_HIGHLORD)) return 0;
+	return RS_AI_FindCell(slot, RS_U_HIGHLORD) >= 0;
+}
+
+#define RS_AI_SQUAD_CORE 2
+function int RS_AI_SquadForms (int slot)
+{
+	if (!rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_FIRSTHALF]) return 0;
+	return RS_Hero_Count(slot) < RS_AI_SQUAD_CORE;
+}
+
+function int RS_AI_SquadLacks (int slot)
+{
+	int u;
+	for (u = 0; u < RS_UNIT_COUNT; u++)
+	{
+		if (!RS_Unit_Buyable(slot, u)) continue;
+		if (rs_unit_tab[u][RS_UT_TIER] > RS_AI_Doc(slot, RS_DC_MAX_TIER)) continue;
+		if (!RS_AI_HasUnit(slot, u)) return 1;
+	}
+	return 0;
+}
+
+// A hero squad that lacks a hero (RS_AI_SquadLacks) and has every hero of its tier: 1. Its next
+// heroes are a tier up (RS_AI_SquadTiers).
+function int RS_AI_SquadIdle (int slot)
+{
+	int u;
+	if (!rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_FIRSTHALF]) return 0;
+	if (!RS_AI_SquadLacks(slot)) return 0;
+	for (u = 0; u < RS_UNIT_COUNT; u++)
+	{
+		if (!RS_Unit_Buyable(slot, u)) continue;
+		if (rs_unit_tab[u][RS_UT_TIER] > rs_tier[slot]) continue;
+		if (!RS_AI_HasUnit(slot, u)) return 0;
+	}
+	return 1;
+}
+
+function int RS_AI_SquadTiers (int slot)
+{
+	if (rs_tier_research[slot] > 0) return 0;
+	if (rs_tier[slot] >= RS_TIER_MAX) return 0;
+	if (rs_tier[slot] >= RS_AI_Doc(slot, RS_DC_MAX_TIER)) return 0;
+	return RS_AI_SquadIdle(slot);
+}
+
+function int RS_AI_Squad (int slot)
+{
+	return rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_FIRSTHALF];
+}
+
+function int RS_AI_TradeUp (int slot, int budget)
+{
+	int u, c, best = -1, best_price = 0, price, cheap, cheap_cell, sold = 0, cell, next_tier = rs_tier[slot] + 1;
+	if (next_tier <= RS_TIER_MAX && rs_tier_research[slot] <= 0 && budget >= rs_tier_cost[next_tier] && rs_tier[slot] < RS_AI_Doc(slot, RS_DC_MAX_TIER))
+	{
+		if (RS_Tier_Buy(slot) == RS_BUY_OK)
+		{
+			budget -= rs_tier_cost[next_tier];
+			if (RS_Log_On()) Log(s:"RSLOG ai-tradeup slot=", d:slot, s:" tier research ", d:next_tier, s:" gold=", d:rs_gold[slot]);
+		}
+	}
+	// The cheapest placed unit: what a trade would sell first.
+	cheap = 0x7FFFFFFF;
+	for (c = 0; c < RS_CELLS; c++)
+	{
+		u = rs_form[slot][c];
+		if (u < 0 || RS_AI_OneOnly(u)) continue;
+		if (rs_form_paid[slot][c] < cheap) cheap = rs_form_paid[slot][c];
+	}
+	if (cheap == 0x7FFFFFFF) return 0;
+	for (u = 0; u < RS_UNIT_COUNT; u++)
+	{
+		if (!RS_Unit_Buyable(slot, u)) continue;
+		if (rs_unit_tab[u][RS_UT_TIER] > rs_tier[slot]) continue;
+		price = RS_Unit_Price(slot, u);         // each price once (RS_Unit_Variant loops every unit upgrade)
+		if (price > budget || price < cheap * RS_AI_UPGRADE_RATIO) continue;
+		if (RS_AI_OneOnly(u) && RS_AI_HasUnit(slot, u)) continue;
+		if (best < 0 || price > best_price) { best = u; best_price = price; }
+	}
+	if (best < 0) return 0;
+	cell = RS_AI_FindCell(slot, best);
+	while (cell < 0 && sold < RS_AI_UPGRADE_SELLS)
+	{
+		// Sell the cheapest unit that is still cheap enough to trade for `best`.
+		cheap = 0x7FFFFFFF; cheap_cell = -1;
+		for (c = 0; c < RS_CELLS; c++)
+		{
+			u = rs_form[slot][c];
+			if (u < 0 || RS_AI_OneOnly(u)) continue;
+			if (rs_form_paid[slot][c] * RS_AI_UPGRADE_RATIO > best_price) continue;
+			if (rs_form_paid[slot][c] < cheap) { cheap = rs_form_paid[slot][c]; cheap_cell = c; }
+		}
+		if (cheap_cell < 0) break;
+		RS_Sell(slot, cheap_cell);
+		sold++;
+		cell = RS_AI_FindCell(slot, best);
+	}
+	if (RS_Log_On()) Log(s:"RSLOG ai-tradeup slot=", d:slot, s:" unit=", s:rs_unit_name[best], s:" sold=", d:sold,
+		s:" placed=", d:cell >= 0, s:" gold=", d:rs_gold[slot]);
+	if (cell < 0 || rs_gold[slot] < best_price) return 0;
+	return RS_Buy(slot, best, cell) == RS_BUY_OK;
+}
+
+function int RS_AI_Morphs (int slot, int budget)
+{
+	int c, u, k, up, into, best, best_w, w, cell, n = 0, spent = 0, front_have = 0, total_have = 0;
+	for (c = 0; c < RS_CELLS; c++)
+	{
+		u = rs_form[slot][c];
+		if (u < 0) continue;
+		total_have++;
+		if (rs_unit_tab[u][RS_UT_FRONT]) front_have++;
+	}
+	for (c = 0; c < RS_CELLS && n < RS_AI_MORPH_TURN; c++)
+	{
+		u = rs_form[slot][c];
+		if (u < 0 || RS_Morph_At(u, 0) < 0) continue;
+		best = -1;
+		best_w = RS_AI_Weight(slot, u, front_have, total_have) - RS_AI_Doc(slot, RS_DC_MASS_W) * RS_Min(RS_AI_Count(slot, u), RS_AI_Doc(slot, RS_DC_MASS_CAP)) + RS_AI_MORPH_EDGE;
+		for (k = 0; RS_Morph_At(u, k) >= 0; k++)
+		{
+			up = RS_Morph_At(u, k);
+			into = rs_unitup_tab[up][RS_UU_INTO];
+			if (!RS_Unit_Allowed(slot, into) || rs_unit_tab[into][RS_UT_TIER] > rs_tier[slot]) continue;
+			if (rs_unitup_tab[up][RS_UU_COST] > budget - spent) continue;
+			w = RS_AI_Weight(slot, into, front_have, total_have);
+			if (w > best_w) { best = up; best_w = w; }
+		}
+		if (best < 0 || RS_Morph(slot, c, best) != RS_BUY_OK) continue;
+		spent += rs_unitup_tab[best][RS_UU_COST];
+		n++;
+		into = rs_unitup_tab[best][RS_UU_INTO];
+		if (rs_unit_tab[into][RS_UT_FRONT] && !rs_unit_tab[u][RS_UT_FRONT])
+		{
+			cell = RS_AI_FindCell(slot, into);
+			if (cell >= 0 && cell / RS_GRID_COLS < c / RS_GRID_COLS) RS_Grid_Move(slot, c, cell);
+		}
+		if (RS_Log_On()) Log(s:"RSLOG ai-morph slot=", d:slot, s:" ", s:rs_unit_name[u], s:" -> ", s:rs_unit_name[into], s:" cell=", d:c,
+			s:" weight=", d:best_w, s:" gold=", d:rs_gold[slot]);
+	}
+	return spent;
+}
+
+// ---------------------------------------------------------------- Between waves
+
+// The weapons / armor upgrade the AI wants next, bought if it pays (its army is worth
+// RS_AI_UPGRADE_ARMY times the price) and the gold is there. Returns 1 if bought.
+function int RS_AI_BuyUpgrade (int slot)
+{
+	int kind = RS_AI_UpgradePick(slot, rs_ai_tab[slot][RS_AS_UPTURN]), lvl = rs_up[slot][kind] + 1;
+	if (lvl > RS_Up_Levels(kind)) return 0;
+	if (RS_AI_FormValue(slot) < RS_AI_UPGRADE_ARMY * rs_up_cost[lvl] || rs_gold[slot] < rs_up_cost[lvl]) return 0;
+	if (RS_Up_Buy(slot, kind) != RS_BUY_OK) return 0;
+	rs_ai_tab[slot][RS_AS_UPTURN]++;
+	return 1;
+}
+
+function int RS_AI_NextWaveBehind (int slot)
+{
+	int team = RS_Slot_Team(slot), mine = RS_Team_NextSlot(team), theirs = RS_Team_NextSlot(1 - team);
+	if (mine == RS_NO_SLOT || theirs == RS_NO_SLOT) return 0;
+	return RS_AI_FormValue(mine) * 100 < RS_AI_FormValue(theirs) * RS_AI_BEHIND_PCT;
+}
+
+#define RS_AI_GO    1       // step result: carry on
+#define RS_AI_STOP  2       // step result: this turn (or this buying loop) is over
+#define RS_AIS_BEGIN    0   // turn: strategy, scouting, stance, bank (or a build order's whole turn)
+#define RS_AIS_TECH     1   // turn: one RS_AI_TechStep; result its return + 2
+#define RS_AIS_SHOP     2   // turn: upgrades when defending or pushing, the goal unit
+#define RS_AIS_MORPHS   3   // turn: RS_AI_Morphs
+#define RS_AIS_BUY      4   // turn: one unit buy, or a trade-up on a full board
+#define RS_AIS_MID_UP   5   // between waves: upgrades once its wave spawned
+#define RS_AIS_MID_DEAD 6   // between waves: its wave died; GO = behind, buy units (else a gas)
+#define RS_AIS_MID_BUY  7   // between waves: one unit buy; GO = it tried one
+
+function int RS_AI_Run (int what, int slot, int wave)
+{
+	return RS_Run("RS_AI_Step", what, slot, wave, 0);
+}
+
+function void RS_AI_Midwave (int slot, int wave)
+{
+	int spent = 0, tries;
+	if (!wave || rs_ai_tab[slot][RS_AS_STYLE] == 0) return;
+	if (RS_AI_OrderActive(slot, wave + 1)) return;                         // a build order buys only what it lists
+	if (RS_AI_HeroWaits(slot)) return;                                    // the Highlord first: its turn buys him
+	if (RS_AI_SquadForms(slot)) return;                                   // a hero squad's first heroes: its turn buys them
+	if (rs_ai_tab[slot][RS_AS_SPAWNED] == wave && rs_ai_tab[slot][RS_AS_UPDONE] != wave)
+	{
+		rs_ai_tab[slot][RS_AS_UPDONE] = wave;
+		RS_AI_Run(RS_AIS_MID_UP, slot, wave);
+	}
+	if (rs_ai_tab[slot][RS_AS_SPAWNED] <= 0 || rs_ai_tab[slot][RS_AS_DEADDONE] == rs_ai_tab[slot][RS_AS_SPAWNED]) return;
+	if (RS_Spec_Army(slot)) return;                                       // its wave is still fighting
+	rs_ai_tab[slot][RS_AS_DEADDONE] = rs_ai_tab[slot][RS_AS_SPAWNED];
+	if (RS_AI_Run(RS_AIS_MID_DEAD, slot, wave) == RS_AI_GO)
+	{
+		for (tries = 0; tries < RS_AI_BUY_TRIES; tries++)
+		{
+			if (RS_AI_Run(RS_AIS_MID_BUY, slot, wave) != RS_AI_GO) break;
+			spent++;
+		}
+		if (RS_Log_On()) Log(s:"RSLOG ai-mid slot=", d:slot, s:" wave=", d:wave, s:" dead: behind, units=", d:spent, s:" gold=", d:rs_gold[slot]);
+	}
+	rs_ai_tab[slot][RS_AS_SEEN] = RS_Min(rs_ai_tab[slot][RS_AS_SEEN], rs_gold[slot]);
+}
+
+// Whether this turn banks for tech: not while its push is next (unless greedy) or an enemy is gassing.
+function int RS_AI_Banking (int slot)
+{
+	if (rs_ai_tab[slot][RS_AS_PUNISH]) return 0;
+	return !(rs_ai_tab[slot][RS_AS_MYWAVE] && rs_ai_tab[slot][RS_AS_STANCE] != RS_AI_GREEDY);
+}
+
+// Turn step: the slot's style and strategy on its first turn, a build order's turn, scouting,
+// pressure, stance, and the tech bank's share of the income gained since the last turn.
+function int RS_AI_TurnBegin (int slot, int wave)
+{
+	int skill = RS_AI_Skill(), pressured;
+	if (rs_ai_tab[slot][RS_AS_STYLE] == 0)
+	{
+		RS_AI_PlanInit(slot);
+		rs_ai_tab[slot][RS_AS_STYLE] = Random(1, RS_AI_STYLES);
+		if (RS_AI_Doc(slot, RS_DC_STYLE)) rs_ai_tab[slot][RS_AS_STYLE] = RS_AI_Doc(slot, RS_DC_STYLE);
+		rs_ai_tab[slot][RS_AS_GOAL] = -1;
+		rs_ai_tab[slot][RS_AS_NEXT] = 0;
+		if (RS_Log_On()) Log(s:"RSLOG ai slot=", d:slot, s:" personality=", s:rs_ai_style_name[rs_ai_tab[slot][RS_AS_STYLE]],
+			s:" skill=", d:skill, s:" strategy=", s:RS_AI_PlanName(RS_AI_PlanOf(slot)));
+	}
+	// A scripted build order: this wave's items and nothing else, until its last wave.
+	if (RS_AI_OrderActive(slot, wave))
+	{
+		RS_AI_OrderTurn(slot, wave);
+		rs_ai_tab[slot][RS_AS_SEEN] = rs_gold[slot];
+		return RS_AI_STOP;
+	}
+	// The Maulotaur's Highlord before anything else, gas and tech included: bought as soon as
+	// the gold is there, and saved for until then (RS_AI_HeroWaits).
+	if (RS_AI_HeroWaits(slot))
+	{
+		if (rs_gold[slot] < RS_Unit_Price(slot, RS_U_HIGHLORD))
+		{
+			if (RS_Log_On()) Log(s:"RSLOG ai-hero slot=", d:slot, s:" wave=", d:wave, s:" saving gold=", d:rs_gold[slot]);
+			rs_ai_tab[slot][RS_AS_SEEN] = rs_gold[slot];
+			return RS_AI_STOP;
+		}
+		RS_Buy(slot, RS_U_HIGHLORD, RS_AI_FindCell(slot, RS_U_HIGHLORD));
+	}
+	RS_AI_Scout(RS_Slot_Team(slot));
+	pressured = RS_AI_Pressured(slot);
+	rs_ai_tab[slot][RS_AS_PRESSED] = pressured;
+	if (pressured) rs_ai_tab[slot][RS_AS_PRESSURE]++;
+	else rs_ai_tab[slot][RS_AS_PRESSURE] = 0;
+	if (rs_ai_tab[slot][RS_AS_STYLE] == RS_AI_STYLE_ECON)
+	{
+		if (rs_ai_tab[slot][RS_AS_PRESSURE] >= RS_AI_PIVOT_WAVES)
+		{
+			rs_ai_tab[slot][RS_AS_STYLE] = RS_AI_STYLE_RUSH;
+			if (RS_Log_On()) Log(s:"RSLOG ai slot=", d:slot, s:" pivots to Rusher (under pressure)");
+		}
+	}
+
+	// Tech budget: bank a share of the income gained since the last turn, then spend the bank
+	// down the wish list (RS_AIS_TECH). Under pressure nothing goes to tech and the bank is free for units.
+	int gained = RS_Max(0, rs_gold[slot] - rs_ai_tab[slot][RS_AS_SEEN]);
+	rs_ai_tab[slot][RS_AS_STANCE] = RS_AI_ReadGame(slot);
+	// Our own wave is next: put this turn's gold into the army that is about to push.
+	// (With one seat per team every wave is ours: then it says nothing.)
+	int my_wave = 0, s2, seats = 0;
+	for (s2 = RS_Slot_Team(slot) * RS_SLOTS_PER_TEAM; s2 < (RS_Slot_Team(slot) + 1) * RS_SLOTS_PER_TEAM; s2++) seats += rs_slot_active[s2];
+	if (seats > 1) my_wave = RS_Slot_WavesUntil(slot) == 0;
+	rs_ai_tab[slot][RS_AS_MYWAVE] = my_wave;
+	// An enemy just paused its income for a geyser: punish it with army.
+	int punish = skill >= 1 && RS_AI_EnemyInvesting(RS_Slot_Team(slot));
+	rs_ai_tab[slot][RS_AS_PUNISH] = punish;
+	if (punish && RS_Log_On()) Log(s:"RSLOG ai-punish slot=", d:slot, s:" wave=", d:wave, s:" gold=", d:rs_gold[slot]);
+	// A hero squad (units.toml hero_cap): while a hero can be placed, heroes come first and
+	// nothing is banked (a tech share left a seat with two heroes and 490 gold on wave 8); with
+	// none to place, no unit will take the gold, so all of it is tech gold.
+	if (rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_HEROCAP])
+	{
+		rs_ai_tab[slot][RS_AS_BANK] = 0;
+		if (RS_AI_SquadWaits(slot)) rs_ai_tab[slot][RS_AS_BANK] = rs_gold[slot];
+		return RS_AI_GO;
+	}
+	if (RS_AI_SquadForms(slot)) { rs_ai_tab[slot][RS_AS_BANK] = 0; return RS_AI_GO; }   // heroes only: nothing is banked
+	if (RS_AI_SquadTiers(slot))
+	{
+		rs_ai_tab[slot][RS_AS_BANK] = rs_gold[slot];                      // its heroes are a tier up: all of it may pay the tier
+		rs_ai_tab[slot][RS_AS_NEXT] = -1;
+		return RS_AI_GO;
+	}
+	if (rs_ai_tab[slot][RS_AS_NEXT] < 0)
+	{
+		rs_ai_tab[slot][RS_AS_BANK] = 0;                                  // the tier is paid: the gold is the heroes' again
+		rs_ai_tab[slot][RS_AS_NEXT] = 0;
+	}
+	if (!RS_AI_Banking(slot)) return RS_AI_GO;
+	rs_ai_tab[slot][RS_AS_BANK] += gained * RS_AI_TechShare(slot) / 100;
+	return RS_AI_GO;
+}
+
+// Turn step after the tech bank: with the push next or an enemy investing, the first gas;
+// defending, pushing or punishing, the upgrades that pay; then the goal unit it saves for.
+// RS_AI_STOP: it keeps saving this turn (no small buys).
+function int RS_AI_TurnShop (int slot, int wave)
+{
+	int unit, cell, my_wave = rs_ai_tab[slot][RS_AS_MYWAVE], punish = rs_ai_tab[slot][RS_AS_PUNISH];
+	if (RS_AI_Squad(slot))                                                // a hero squad: straight to the hero it saves for
+	{
+		if (!RS_Geyser_Levels(slot) && RS_AI_Doc(slot, RS_DC_MAX_GAS) > 0 && !RS_AI_SquadForms(slot) && !RS_AI_SquadTiers(slot) && rs_gold[slot] >= RS_Geyser_Cost(slot))
+			RS_Geyser_Upgrade(slot, RS_AI_GasPick(slot));
+		rs_ai_tab[slot][RS_AS_BANK] = RS_Max(0, RS_Min(rs_ai_tab[slot][RS_AS_BANK], rs_gold[slot]));
+		return RS_AI_GO;
+	}
+	if (!RS_AI_Banking(slot))
+	{
+		if (!RS_Geyser_Levels(slot) && RS_AI_Doc(slot, RS_DC_MAX_GAS) > 0 && rs_ai_tab[slot][RS_AS_STANCE] != RS_AI_DEFEND && rs_gold[slot] >= RS_Geyser_Cost(slot) + RS_AI_FIRST_GAS_ARMY)
+			RS_Geyser_Upgrade(slot, RS_AI_GasPick(slot));
+		if (RS_Log_On()) Log(s:"RSLOG ai-tech slot=", d:slot, s:" stance=", d:rs_ai_tab[slot][RS_AS_STANCE], s:" ratio=", d:rs_ai_tab[slot][RS_AS_RATIO],
+			s:" lane=", d:rs_ai_tab[slot][RS_AS_LANE], s:" push=", d:my_wave, s:" punish=", d:punish, s:" gold=", d:rs_gold[slot], s:" tier=", d:rs_tier[slot]);
+	}
+	rs_ai_tab[slot][RS_AS_BANK] = RS_Max(0, RS_Min(rs_ai_tab[slot][RS_AS_BANK], rs_gold[slot]));
+	if (rs_ai_tab[slot][RS_AS_STANCE] == RS_AI_DEFEND || my_wave || punish)
+	{
+		int ukind = RS_AI_UpgradePick(slot, rs_ai_tab[slot][RS_AS_UPTURN]), ulvl = rs_up[slot][ukind] + 1;
+		if (ulvl <= RS_Up_Levels(ukind))
+		{
+			if (RS_AI_FormValue(slot) >= RS_AI_UPGRADE_ARMY * rs_up_cost[ulvl] && rs_gold[slot] >= rs_up_cost[ulvl])
+			{
+				if (RS_Up_Buy(slot, ukind) == RS_BUY_OK) rs_ai_tab[slot][RS_AS_UPTURN]++;
+			}
+		}
+		RS_AI_TechExtra(slot, rs_gold[slot]);       // unit upgrades that pay, at once
+	}
+	else if (RS_AI_SquadWaits(slot)) RS_AI_TechExtra(slot, rs_gold[slot]);   // hero gear, one item a turn
+
+	// Saving: Technologists (and sometimes Economists / Balanced) pick a big goal unit and
+	// hold gold for it. Pressure cancels saving.
+	// Cloak unanswered comes before all of it, pressed or not: the detector is the goal (RS_AI_DetectorGoal).
+	unit = RS_AI_DetectorGoal(slot);
+	if (unit >= 0) rs_ai_tab[slot][RS_AS_GOAL] = unit;
+	else if (rs_ai_tab[slot][RS_AS_PRESSED] || punish || rs_ai_tab[slot][RS_AS_STANCE] == RS_AI_DEFEND) rs_ai_tab[slot][RS_AS_GOAL] = -1;
+	else if (rs_ai_tab[slot][RS_AS_GOAL] < 0)
+	{
+		if (rs_slot_cmd[slot] == RS_CMD_MACIL && rs_tier[slot] >= 3 && !RS_AI_HasUnit(slot, RS_U_MACIL))
+			rs_ai_tab[slot][RS_AS_GOAL] = RS_U_MACIL;
+		else if (rs_ai_tab[slot][RS_AS_STYLE] == RS_AI_STYLE_TECH || Random(0, 99) < RS_AI_Doc(slot, RS_DC_GOAL_PCT))
+		{
+			if (rs_ai_tab[slot][RS_AS_STYLE] != RS_AI_STYLE_RUSH) rs_ai_tab[slot][RS_AS_GOAL] = RS_AI_GoalUnit(slot);
+		}
+	}
+	if (rs_ai_tab[slot][RS_AS_GOAL] >= 0)
+	{
+		unit = rs_ai_tab[slot][RS_AS_GOAL];
+		// The detector is paid from the tech bank too: the bank grew each turn and kept it out of reach.
+		if (unit == RS_AI_DetectorGoal(slot)) rs_ai_tab[slot][RS_AS_BANK] = 0;
+		if (rs_gold[slot] - rs_ai_tab[slot][RS_AS_BANK] >= RS_Unit_Price(slot, unit))
+		{
+			cell = RS_AI_FindCell(slot, unit);
+			if (cell >= 0) RS_Buy(slot, unit, cell);
+			rs_ai_tab[slot][RS_AS_GOAL] = -1;
+			rs_ai_tab[slot][RS_AS_SAVING] = 0;
+		}
+		else
+		{
+			rs_ai_tab[slot][RS_AS_SAVING]++;
+			if (rs_ai_tab[slot][RS_AS_SAVING] < RS_AI_GOAL_GIVEUP) { rs_ai_tab[slot][RS_AS_SEEN] = rs_gold[slot]; return RS_AI_STOP; }     // keep saving: no small buys
+			rs_ai_tab[slot][RS_AS_GOAL] = -1;                                  // out of reach: give up
+			rs_ai_tab[slot][RS_AS_SAVING] = 0;
+		}
+	}
+	return RS_AI_GO;
+}
+
+// The gold a turn may spend on units: all but the tech bank (and an easy AI's reserve).
+function int RS_AI_UnitBudget (int slot)
+{
+	int budget = rs_gold[slot] - rs_ai_tab[slot][RS_AS_BANK];
+	if (RS_AI_Skill() == 0) budget -= RS_AI_EASY_RESERVE;
+	return budget;
+}
+
+// Turn step: one weighted unit buy; a full board trades cheap units up instead of banking forever.
+function int RS_AI_TurnBuy (int slot)
+{
+	int budget = RS_AI_UnitBudget(slot), unit = RS_AI_PickUnit(slot, budget), cell;
+	if (unit < 0) return RS_AI_STOP;
+	cell = RS_AI_FindCell(slot, unit);
+	if (cell < 0)
+	{
+		if (!RS_AI_TradeUp(slot, budget)) return RS_AI_STOP;
+		return RS_AI_GO;
+	}
+	RS_Buy(slot, unit, cell);
+	return RS_AI_GO;
+}
+
+// One step of the turn or the between-waves reaction (RS_AI_Run). Result 0 is reserved for
+// "the engine cut it off": every step ends with RS_AI_GO, RS_AI_STOP or a TechStep result + 2.
+script "RS_AI_Step" (int what, int slot, int wave)
+{
+	SetResultValue(0);
+	int r = RS_AI_GO, g, unit, cell, budget;
+	if (what == RS_AIS_BEGIN) r = RS_AI_TurnBegin(slot, wave);
+	else if (what == RS_AIS_TECH) r = RS_AI_TechStep(slot, wave, RS_Min(rs_ai_tab[slot][RS_AS_BANK], rs_gold[slot])) + 2;
+	else if (what == RS_AIS_SHOP) r = RS_AI_TurnShop(slot, wave);
+	else if (what == RS_AIS_MORPHS) RS_AI_Morphs(slot, RS_AI_UnitBudget(slot));
+	else if (what == RS_AIS_BUY) r = RS_AI_TurnBuy(slot);
+	else if (what == RS_AIS_MID_UP)
+	{
+		// A hero squad saving for a hero buys no research between waves.
+		g = 0;
+		if (RS_AI_Squad(slot)) g = 0;                                        // the gold is its next hero's
+		else if (!rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_HEROCAP] || RS_AI_SquadWaits(slot))
+			g = RS_AI_BuyUpgrade(slot) + (RS_AI_TechExtra(slot, rs_gold[slot]) > 0);
+		if (g && RS_Log_On()) Log(s:"RSLOG ai-mid slot=", d:slot, s:" wave=", d:wave, s:" upgrades gold=", d:rs_gold[slot], s:" ups=", d:RS_Up_Total(slot));
+	}
+	else if (what == RS_AIS_MID_DEAD)
+	{
+		if (RS_AI_NextWaveBehind(slot) || RS_AI_Pressured(slot)) r = RS_AI_GO;
+		else
+		{
+			r = RS_AI_STOP;
+			rs_ai_tab[slot][RS_AS_STANCE] = RS_AI_ReadGame(slot);
+			if (rs_ai_tab[slot][RS_AS_STANCE] != RS_AI_DEFEND && !RS_AI_Squad(slot) && RS_AI_GasWindow(slot, wave) && !(rs_final[RS_FB_TOTAL] && rs_final[RS_FB_LEFT] < RS_AI_GAS_PAYBACK * 35))
+			{
+				g = RS_AI_GasPick(slot);
+				if (g >= 0 && RS_Geyser_Levels(slot) < RS_AI_Doc(slot, RS_DC_MAX_GAS) && RS_Geyser_Levels(slot) < RS_AI_GasTarget(slot, wave + 2) && rs_gold[slot] >= RS_Geyser_Cost(slot))
+					budget = RS_Geyser_Upgrade(slot, g) == RS_BUY_OK;
+			}
+			if (RS_Log_On()) Log(s:"RSLOG ai-mid slot=", d:slot, s:" wave=", d:wave, s:" dead: ahead, gas=", d:budget, s:" levels=", d:RS_Geyser_Levels(slot), s:" gold=", d:rs_gold[slot]);
+		}
+	}
+	else if (what == RS_AIS_MID_BUY)
+	{
+		r = RS_AI_STOP;
+		budget = rs_gold[slot] - rs_ai_tab[slot][RS_AS_BANK];
+		if (RS_AI_Skill() == 0) budget -= RS_AI_EASY_RESERVE;
+		unit = RS_AI_PickUnit(slot, budget);
+		if (unit >= 0) cell = RS_AI_FindCell(slot, unit);
+		if (unit >= 0 && cell >= 0) { RS_Buy(slot, unit, cell); r = RS_AI_GO; }
+	}
+	SetResultValue(r);
+}
+
+// The slot's shopping before its wave spawns (RS_Main, RS_Final_Clock), step by step (above).
+function void RS_AI_Turn (int slot, int wave)
+{
+	int guard, spent = 0, tries, r;
+	if (RS_AI_Run(RS_AIS_BEGIN, slot, wave) != RS_AI_GO) return;
+	// A hero squad: no tech before its first heroes, and the tier its next heroes need on every turn.
+	if ((RS_AI_Banking(slot) || RS_AI_SquadTiers(slot)) && !RS_AI_SquadForms(slot))
+	{
+		for (guard = 0; guard < 8; guard++)
+		{
+			r = RS_AI_Run(RS_AIS_TECH, slot, wave);
+			if (!r) { spent = -1; break; }                     // cut off: keep the bank
+			spent = r - 2;
+			if (spent <= 0) break;
+			rs_ai_tab[slot][RS_AS_BANK] -= spent;
+		}
+		if (spent == 0) rs_ai_tab[slot][RS_AS_BANK] = 0;       // nothing left to buy: the bank goes to units
+		if (RS_Log_On()) Log(s:"RSLOG ai-tech slot=", d:slot, s:" stance=", d:rs_ai_tab[slot][RS_AS_STANCE], s:" ratio=", d:rs_ai_tab[slot][RS_AS_RATIO],
+			s:" lane=", d:rs_ai_tab[slot][RS_AS_LANE], s:" bank=", d:rs_ai_tab[slot][RS_AS_BANK], s:" gold=", d:rs_gold[slot],
+			s:" tier=", d:rs_tier[slot], s:" geysers=", d:rs_geyser[slot][0], s:"+", d:rs_geyser[slot][1],
+			s:" ups=", d:RS_Up_Total(slot));
+	}
+	if (RS_AI_Run(RS_AIS_SHOP, slot, wave) != RS_AI_GO) return;
+	// Morphs first: they turn units already placed into stronger ones without taking a cell.
+	RS_AI_Run(RS_AIS_MORPHS, slot, wave);
+	for (tries = 0; tries < RS_AI_BUY_TRIES; tries++)
+		if (RS_AI_Run(RS_AIS_BUY, slot, wave) != RS_AI_GO) break;
+	rs_ai_tab[slot][RS_AS_SEEN] = rs_gold[slot];
+}

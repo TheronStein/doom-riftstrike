@@ -1,0 +1,199 @@
+// Track research progress, tiers, weapon upgrades and unit-specific unlocks.
+
+#define RS_TIER_MAX 3
+#define RS_TIER_RESEARCH_SECONDS 45   // DS (directstrike.net guide): tier 2 and tier 3 each take 45 s
+
+int rs_tier_research[RS_SLOTS];   // tics left on the tier being researched (rs_tier + 1), 0 = none
+
+int rs_tier_cost[4]   = { 0, 0, 150, 450 };
+int rs_up_cost[4]     = { 0, 100, 175, 250 };            // cost of upgrade level n
+int rs_up_tier_req[4] = { 0, 1, 2, 3 };                   // tier needed for upgrade level n: each tier grants one more level
+int rs_up_pct[4]      = { 0, 10, 20, 30 };                // shown in the HUD
+str rs_up_name[RS_UPGRADES] = { "Melee Weapons", "Ranged Weapons", "Air Weapons", "Ground Armor", "Air Armor", "Melee Carapace", "Melee Frenzy" };
+
+// Start researching the next tier (paid now, unlocked by RS_Tier_Tick).
+function int RS_Tier_Buy (int slot)
+{
+	int next = rs_tier[slot] + 1;
+	if (next > RS_TIER_MAX) return RS_BUY_MAXED;
+	if (rs_tier_research[slot] > 0) return RS_BUY_BUSY;
+	if (rs_gold[slot] < rs_tier_cost[next]) return RS_BUY_GOLD;
+	rs_gold[slot] -= rs_tier_cost[next];
+	rs_tier_research[slot] = RS_TIER_RESEARCH_SECONDS * 35;
+	RS_Buy_Log(slot, "tier", rs_tier_cost[next], StrParam(s:"Tier ", d:next));
+	if (RS_Log_On()) Log(s:"RSLOG tier-research slot=", d:slot, s:" tier=", d:next, s:" t=", d:Timer() / 35);
+	return RS_BUY_OK;
+}
+
+// One second of tier research for every slot (RS_Econ_Tick's beat): a finished one unlocks.
+function void RS_Tier_Tick (void)
+{
+	for (int slot = 0; slot < RS_SLOTS; slot++)
+	{
+		if (rs_tier_research[slot] <= 0) continue;
+		rs_tier_research[slot] -= 35;
+		if (rs_tier_research[slot] > 0) continue;
+		rs_tier_research[slot] = 0;
+		rs_tier[slot]++;
+		if (RS_Log_On()) Log(s:"RSLOG tier slot=", d:slot, s:" tier=", d:rs_tier[slot], s:" t=", d:Timer() / 35);
+	}
+}
+
+function int RS_Up_Buy (int slot, int kind)
+{
+	int next = rs_up[slot][kind] + 1;
+	if (next > RS_Up_Levels(kind)) return RS_BUY_MAXED;
+	if (rs_tier[slot] < rs_up_tier_req[next]) return RS_BUY_NEEDTIER;
+	if (rs_gold[slot] < rs_up_cost[next]) return RS_BUY_GOLD;
+	rs_gold[slot] -= rs_up_cost[next];
+	rs_up[slot][kind] = next;
+	// Units already on the field get it now (buy, upgrade, then push): swap the level token,
+	// since two PowerDamage / PowerProtection levels held together would multiply.
+	int tid, lo = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN;
+	for (tid = lo; tid < lo + RS_TID_SLOT_SPAN; tid++)
+	{
+		if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+		if (!RS_Up_Covers(kind, rs_unit_tab[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_CAT])) continue;
+		if (next > 1) TakeActorInventory(tid, RS_Up_Item(kind, next - 1), 1);
+		GiveActorInventory(tid, RS_Up_Item(kind, next), 1);
+		if (kind == RS_UP_FRENZY) RS_Frenzy_Speed(tid);   // one level: applied once
+	}
+	RS_Buy_Log(slot, "upgrade", rs_up_cost[next], StrParam(s:rs_up_name[kind], s:" ", d:next));
+	return RS_BUY_OK;
+}
+
+function int RS_Research_Buy (int slot, int ability)
+{
+	if (rs_research[slot][ability]) return RS_BUY_MAXED;
+	if (!RS_Field_Value(slot, -1, ability)) return RS_BUY_NOUNIT;
+	if (rs_gold[slot] < rs_ability_cost[ability]) return RS_BUY_GOLD;
+	rs_gold[slot] -= rs_ability_cost[ability];
+	rs_research[slot][ability] = 1;
+	// Like unit upgrades, research also reaches units of that type already on the field.
+	int tid, lo = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN;
+	for (tid = lo; tid < lo + RS_TID_SLOT_SPAN; tid++)
+	{
+		if (rs_unit_tab[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_ABILITY] != ability) continue;
+		if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+		GiveActorInventory(tid, rs_ability_token[ability], 1);
+	}
+	RS_Buy_Log(slot, "research", rs_ability_cost[ability], rs_ability_name[ability]);
+	return RS_BUY_OK;
+}
+
+// Whether this slot is offered a unit upgrade. A variant upgrade needs the commander to own
+// both the base and the variant; an upgrade of a variant unit (Fire Spit) shows once the
+// variant is owned. A morph is never offered here (it is bought per unit on the FORM board,
+// RS_Morph); the upgrades of the unit it makes are, by that unit's own type.
+function int RS_UnitUp_Allowed (int slot, int up)
+{
+	int unit = rs_unitup_tab[up][RS_UU_UNIT], into = rs_unitup_tab[up][RS_UU_INTO], base = rs_unit_tab[unit][RS_UT_BASE];
+	if (!RS_Unit_Allowed(slot, unit)) return 0;
+	if (rs_unitup_tab[up][RS_UU_MORPH]) return 0;
+	if (base >= 0 && RS_Unit_IsMorph(unit)) return 1;
+	if (into >= 0)
+	{
+		// One variant per unit: once a Trooper becomes Jetpack Troopers, Captain Rank is gone.
+		if (!rs_unitup[slot][up] && RS_Unit_Variant(slot, unit) != unit) return 0;
+		return RS_Unit_Allowed(slot, into);
+	}
+	if (base >= 0) return RS_Unit_Variant(slot, base) == unit;
+	return 1;
+}
+
+// Whether placed unit `unit` is one a unit upgrade (up >= 0) or an ability (ability >= 0) is for.
+function int RS_Field_Is (int unit, int up, int ability)
+{
+	if (up >= 0) return rs_unitup_covers[up * RS_UNIT_COUNT + unit];
+	return rs_unit_tab[unit][RS_UT_ABILITY] == ability;
+}
+
+function int RS_Field_Value (int slot, int up, int ability)
+{
+	int c, u, b, n = 0;
+	for (c = 0; c < RS_CELLS; c++)
+	{
+		u = rs_form[slot][c];
+		if (u < 0) continue;              // empty, or covered by a bigger unit's anchor
+		b = rs_unit_tab[u][RS_UT_BASE];
+		if (b < 0) b = u;
+		// ACC evaluates both sides of || and &&: nested ifs keep RS_Unit_Variant's loop rare.
+		if (RS_Field_Is(u, up, ability)) n += rs_unit_tab[u][RS_UT_COST];
+		else if (RS_Field_Is(b, up, ability)) n += rs_unit_tab[u][RS_UT_COST];
+		else if (RS_Field_Is(RS_Unit_Variant(slot, u), up, ability)) n += rs_unit_tab[u][RS_UT_COST];
+	}
+	return n;
+}
+
+function int RS_UnitUp_Price (int slot, int up)
+{
+	return rs_unitup_tab[up][RS_UU_COST];
+}
+
+// Buy one unit upgrade (Rapid Fire, Regeneration, ...). Living units of that type get the
+// token immediately; later spawns get it in RS_Unit_ApplyResearch. A variant upgrade instead
+// changes what that unit spawns as from the next wave (RS_Unit_Variant); it needs the
+// variant's tier.
+// The tier a unit upgrade needs: its own units.toml `tier` (0 = none), and for a variant or a
+// morph at least the tier of the unit it makes.
+function int RS_UnitUp_Tier (int up)
+{
+	int t = rs_unitup_tab[up][RS_UU_TIER];
+	if (rs_unitup_tab[up][RS_UU_INTO] >= 0) t = RS_Max(t, rs_unit_tab[rs_unitup_tab[up][RS_UU_INTO]][RS_UT_TIER]);
+	return t;
+}
+
+function int RS_UnitUp_Buy (int slot, int up)
+{
+	int tid, lo, hi, cost;
+	if (up < 0 || up >= RS_UNITUP_COUNT) return RS_BUY_LOCKED;
+	if (rs_unitup[slot][up]) return RS_BUY_MAXED;
+	if (!RS_UnitUp_Allowed(slot, up)) return RS_BUY_LOCKED;
+	if (!RS_Field_Value(slot, up, -1)) return RS_BUY_NOUNIT;
+	if (rs_tier[slot] < RS_UnitUp_Tier(up)) return RS_BUY_NEEDTIER;
+	cost = RS_UnitUp_Price(slot, up);
+	if (rs_gold[slot] < cost) return RS_BUY_GOLD;
+	rs_gold[slot] -= cost;
+	rs_unitup[slot][up] = 1;
+	RS_Buy_Log(slot, "unitup", cost, rs_unitup_name[up]);
+	if (rs_unitup_tab[up][RS_UU_INTO] >= 0) return RS_BUY_OK;
+	lo = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN;
+	hi = lo + RS_TID_SLOT_SPAN;
+	for (tid = lo; tid < hi; tid++)
+	{
+		if (!rs_unitup_covers[up * RS_UNIT_COUNT + rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]]) continue;
+		if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+		GiveActorInventory(tid, rs_unitup_token[up], 1);
+		RS_UnitUp_ApplySpeed(tid, up);
+	}
+	return RS_BUY_OK;
+}
+
+// Category upgrade levels a slot has bought, all kinds (RSLOG, spectator panel).
+function int RS_Up_Total (int slot)
+{
+	int n = 0;
+	for (int k = 0; k < RS_UPGRADES; k++) n += rs_up[slot][k];
+	return n;
+}
+
+function str RS_Unit_Label (int slot, int unit)
+{
+	int up = rs_unit_tab[unit][RS_UT_CLOAKUP];
+	if (up >= 0 && slot >= 0 && slot < RS_SLOTS)
+	{
+		if (rs_unitup[slot][up]) return StrParam(s:rs_unit_name[unit], s:" Ghost");
+	}
+	return rs_unit_name[unit];
+}
+
+// The first unit in this slot's roster that uses an ability, or -1 (for "Burrow Charge (Demon)").
+function int RS_Ability_Unit (int slot, int ability)
+{
+	for (int u = 0; u < RS_UNIT_COUNT; u++)
+	{
+		if (rs_unit_tab[u][RS_UT_ABILITY] != ability) continue;
+		if (RS_Unit_Allowed(slot, u)) return u;
+	}
+	return -1;
+}

@@ -1,0 +1,98 @@
+// Spawn reinforcements under the correct team and enforce per-owner population caps.
+
+#define RS_BROOD_CAP        6
+#define RS_BROOD_DIST       80.0         // spawn this far in front of the parent
+
+// Live brood units of one owner slot.
+function int RS_Brood_Count (int slot)
+{
+	int n = 0, tid;
+	for (tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN; tid++)
+	{
+		if (!rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_BROOD]) continue;
+		if (ClassifyActor(tid) & ACTOR_ALIVE) n++;
+	}
+	return n;
+}
+
+// One unit of `unit` for owner `slot` at (x, y, z) facing ang, made a real unit of that slot
+// (the bookkeeping RS_Unit_Spawn gives a bought unit). forced: SpawnForced (a risen unit stands
+// in its parent's non-solid corpse). Returns its TID, or 0 if it could not spawn. Also used by
+// the Commando's Teleporter Beacon (rs_front.acs), whose rebels arrive at the beacon.
+function int RS_Brood_Make (int slot, int unit, int x, int y, int z, int ang, int forced)
+{
+	if (rs_core_dying) return 0;   // as RS_Unit_Spawn: nothing spawns once a CORE is dying
+	int tid = rs_slot_tid_next[slot];
+	if (forced)
+	{
+		if (!SpawnForced(RS_Unit_Class(RS_Slot_Team(slot), unit), x, y, z, tid, ang >> 8)) return 0;
+	}
+	else if (!Spawn(RS_Unit_Class(RS_Slot_Team(slot), unit), x, y, z, tid, ang >> 8)) return 0;
+	Thing_SetGoal(tid, rs_slot_goal[slot], 0, 0);
+	rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_GOAL] = rs_slot_goal[slot];
+	rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_CD] = 0;
+	Thing_SetTranslation(tid, RS_Tint_Trans(slot, rs_unit_tab[unit][RS_UT_TINT]));
+	rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT] = unit;
+	RS_Bar_Reset(tid);                    // the TID's last unit may have had a bar (rs_bar.acs)
+	RS_Unit_ApplyResearch(slot, unit, tid);
+	rs_slot_tid_next[slot]++;
+	if (rs_slot_tid_next[slot] >= RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN)
+		rs_slot_tid_next[slot] = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN;
+	return tid;
+}
+
+// Mark a brood child (counted against RS_BROOD_CAP) and keep the mark until it dies.
+function void RS_Brood_Mark (int tid)
+{
+	rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_BROOD] = 1;
+	ACS_NamedExecuteAlways("RS_Brood_Unmark", 0, tid);
+}
+
+script "RS_Brood_Unmark" (int tid)
+{
+	while (ClassifyActor(tid) & ACTOR_ALIVE) Delay(35);
+	rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_BROOD] = 0;
+}
+
+// Called from a unit's states (the unit is the activator).
+//   rise 0: brood. One RS_UT_BROOD unit in front of the parent, unless the owner already
+//           has RS_BROOD_CAP alive (the Queen's Slimers, the risen D'Sparil's Disciples).
+//   rise 1: the parent's RS_UT_RISE unit where the parent died, put in its "Rise" state
+//           (D'Sparil leaving his dead Chaos Serpent). Never capped.
+//   rise 2, 3: the same, RS_BROOD_DIST to the parent's left / right, for a parent that splits
+//           into several units (the Strife Entity's three sub-entities). Two units forced onto
+//           one spot would block each other's moves for good.
+// A brood child is marked until it dies, so the cap counts only living brood.
+script "RS_Brood_Spawn" (int rise)
+{
+	int slot = RS_Tid_Slot(ActivatorTID());
+	if (slot == RS_NO_SLOT) terminate;
+	int parent = rs_tid_tab[ActivatorTID() - RS_TID_UNIT_BASE][RS_TD_UNIT];
+	int unit = rs_unit_tab[parent][RS_UT_BROOD];
+	int dist = RS_BROOD_DIST;
+	int ang = GetActorAngle(0);
+	if (rise) { unit = rs_unit_tab[parent][RS_UT_RISE]; dist = 0; }
+	if (rise > 1) { dist = RS_BROOD_DIST; ang += 0.25 + (rise - 2) * 0.5; }
+	if (unit < 0) terminate;
+	if (!rise)
+	{
+		// The parent's units.toml brood_cap: -1 = RS_BROOD_CAP, 0 = none (the Pain Elemental).
+		int cap = rs_unit_tab[parent][RS_UT_BROOD_CAP];
+		if (cap < 0) cap = RS_BROOD_CAP;
+		if (cap && RS_Brood_Count(slot) >= cap) terminate;
+	}
+	int x, y, tid = 0, try_n, tries = 5, a;
+	if (rise) tries = 1;
+	for (try_n = 0; try_n < tries && !tid; try_n++)
+	{
+		a = ang + ((try_n + 1) / 2) * 0.125 * (1 - 2 * (try_n % 2));
+		x = GetActorX(0) + FixedMul(cos(a), dist);
+		y = GetActorY(0) + FixedMul(sin(a), dist);
+		tid = RS_Brood_Make(slot, unit, x, y, GetActorZ(0), a, rise);
+	}
+	if (!tid) terminate;
+	if (rise) SetActorState(tid, "Rise");
+	else RS_Brood_Mark(tid);
+	if (RS_Log_On()) Log(s:"RSLOG brood slot=", d:slot, s:" tid=", d:tid, s:" class=", s:RS_Unit_Class(RS_Slot_Team(slot), unit),
+		s:" rise=", d:rise, s:" alive=", d:RS_Brood_Count(slot));
+}

@@ -1,0 +1,291 @@
+// Index armies by seat. Each team has three seats with separate pools of actor IDs.
+
+#define RS_SLOTS            6
+#define RS_SLOTS_PER_TEAM   3
+#define RS_TEAM_RED         0
+#define RS_TEAM_BLUE        1
+#define RS_NO_SLOT          -1
+#define RS_AI               -1           // rs_slot_player value for an AI-driven slot
+#define RS_MAX_PLAYERS      64
+
+#define RS_TID_GATE_BASE    31           // gate MapSpot TID = this + slot
+#define RS_TID_UNIT_BASE    10000
+#define RS_TID_SLOT_SPAN    1000         // unit TIDs per slot (recycled)
+#define RS_TID_COMMANDER    900          // + player number
+#define RS_SHADE_DIV        5            // darkest shade of a tint ramp = colour / RS_SHADE_DIV
+#define RS_FULL_GAIN        2.0          // full tint: a mid-grey pixel (luminance 0.5) gets the whole colour
+#define RS_FULL_FLOOR       0.25         // full tint: the darkest pixel keeps a quarter of the colour (dark art reads)
+
+int rs_slot_active[RS_SLOTS];
+int rs_slot_player[RS_SLOTS];
+int rs_slot_cmd[RS_SLOTS];
+int rs_slot_tid_next[RS_SLOTS];
+int rs_player_slot[RS_MAX_PLAYERS];
+// Per unit TID (RS_SLOTS * RS_TID_SLOT_SPAN of them), index tid - RS_TID_UNIT_BASE:
+// rs_tid_tab[i][RS_TD_UNIT] unit index; GOAL lane goal TID (RS_Ground_Goal re-issues it);
+// CD Arch-vile raise cooldown, seconds (rs_economy.acs); BROOD 1 while it is a live brood unit (rs_brood.acs);
+// SHRINK the Timer() tic a shrunk unit grows back, 0 while not shrunk (rs_shrink.acs); ZAP shrink-spark
+// hits counted towards the shrink and ZAPT the Timer() tic of the last (rs_shrink.acs RS_Shrink_Hits).
+// LOBT the target TID of the unit's last lobbed shot; LOBX / LOBY / LOBTIC that target's position (map
+// units) and the Timer() tic when the shooter began its aim (rs_lob.acs: its walk speed, for the lead).
+#define RS_TD_UNIT 0
+#define RS_TD_GOAL 1
+#define RS_TD_CD 2
+#define RS_TD_BROOD 3
+#define RS_TD_SHRINK 4
+#define RS_TD_ZAP 5
+#define RS_TD_ZAPT 6
+#define RS_TD_LOBT 7
+#define RS_TD_LOBX 8
+#define RS_TD_LOBY 9
+#define RS_TD_LOBTIC 10
+int rs_tid_tab[6000][11];
+
+// Owner colours by team: Red gets the warm group, Blue the cool group, so a unit's team
+// reads at a glance and its colour still names its player. A 4th player per team would
+// take pink (255,110,190) / purple (170,80,255).
+int rs_slot_rgb[RS_SLOTS][3] = {
+	{ 255,  64,  48 }, { 255, 150,  40 }, { 240, 220,  60 },     // Red team: red, orange, yellow
+	{  56, 112, 255 }, {  64, 220,  90 }, {  60, 220, 230 }      // Blue team: blue, green, cyan
+};
+str rs_slot_color_name[RS_SLOTS] = { "Red", "Orange", "Yellow", "Blue", "Green", "Cyan" };
+
+#define RS_TS_TEAM_TURN 0
+#define RS_TS_BASTION_DOWN 1
+#define RS_TS_BASTION_MAX 2
+#define RS_TS_FORM_VALUE 3
+int rs_team_st[2][4] = { { -1, 0, 0, 0 }, { -1, 0, 0, 0 } };
+
+// Fixed per-team values (functions, not arrays: map variables are scarce). Team 0 = Red, 1 = Blue.
+function int RS_Tid_Bas (int team) { return 301 + 100 * team; }       // Bastion TID
+function int RS_Tid_Cit (int team) { return 302 + 100 * team; }       // Citadel TID (spectator overview reads it too)
+function int RS_Team_Dir (int team) { return 1 - 2 * team; }          // lane direction: red marches +x, blue -x
+function int RS_Team_Face (int team) { return 128 * team; }           // byte angle: east, west
+function int RS_Spot_Cit (int team) { return 11 + 10 * team; }        // Citadel MapSpot TID
+function int RS_Spot_Bas (int team) { return 12 + 10 * team; }        // Bastion MapSpot TID
+function int RS_Goal (int team) { return 101 + 100 * team; }          // the lane's goal, behind the enemy Citadel
+
+// Bastion state, shared by the match flow (riftstrike.acs) and the AI's pressure check.
+str rs_team_name[2] = { "Red", "Blue" };
+
+function int RS_Max (int a, int b) { if (a > b) return a; return b; }
+function int RS_Min (int a, int b) { if (a < b) return a; return b; }
+function int RS_Abs (int a) { if (a < 0) return -a; return a; }
+
+// Match setup (rs_setup.acs): RS_Main holds wave 1 while the host is on the setup page.
+// Values picked there override the CVARs; -1 means "use the CVAR" (live server changes).
+#define RS_MIN_WAVE_SECONDS 5             // floor for the wave timing settings
+int rs_setup_open;
+int rs_setup_done;                       // START was pressed (or a host left and the next one started it)
+int rs_setup_host = -1;                  // player number of the player setting up the match
+int rs_spectator[RS_MAX_PLAYERS];          // player watches without a seat (rs_spectate.acs): 1 by choice, RS_SPEC_WAITING none was free
+#define RS_SPEC_WAITING 2                  // rs_spectator: takes the next seat of their team that goes back to the AI
+int rs_set_spectate = -1;                  // MATCH SETUP "Spectate" toggle; -1 = the rs_spectate CVAR
+int rs_set_both = -1;                      // MATCH SETUP "play both teams" choice (rs_selfplay.acs); -1 = the rs_dev_selfplay CVAR
+int rs_set_skill = -1;
+int rs_set_wave = -1;
+int rs_set_first = -1;
+int rs_wave_eta;                         // tics until the next wave (set by RS_Main)
+int rs_wave_now;                         // waves spawned so far (RS_Buy_Log names the wave a purchase goes into)
+
+function int RS_Wave_Seconds (void)
+{
+	if (rs_set_wave > 0) return rs_set_wave;
+	return RS_Max(RS_MIN_WAVE_SECONDS, GetCVar("rs_wave_time"));
+}
+
+function int RS_First_Wave_Seconds (void)
+{
+	if (rs_set_first > 0) return rs_set_first;
+	return RS_Max(RS_MIN_WAVE_SECONDS, GetCVar("rs_first_wave"));
+}
+
+#define RS_FB_TOTAL 0
+#define RS_FB_LEFT 1
+#define RS_FB_ROUND 2
+#define RS_FB_SPAWN 3
+#define RS_FB_RANK 4
+#define RS_FB_WINNER 5
+int rs_final[6] = { 0, 0, 0, 0, 0, -1 };
+int rs_set_time = -1;                    // MATCH SETUP "Time limit" in minutes (0 = off); -1 = the rs_time_limit CVAR
+
+// The time limit in minutes, 0 = off.
+function int RS_Time_Limit (void)
+{
+	if (rs_set_time >= 0) return rs_set_time;
+	return RS_Max(0, GetCVar("rs_time_limit"));
+}
+
+function int RS_Log_On (void)
+{
+	return GetCVar("rs_log");
+}
+
+function int RS_Run (str name, int what, int a, int b, int c)
+{
+	int r = ACS_NamedExecuteWithResult(name, what, a, b, c);
+	if (!r && RS_Log_On()) Log(s:"RSLOG step-cut script=", s:name, s:" what=", d:what, s:" a=", d:a, s:" b=", d:b);
+	return r;
+}
+
+// What script "RS_Step" (riftstrike.acs) runs: match-flow work of RS_Main, RS_Objectives, RS_Final_Clock.
+#define RS_STEP_SPAWN       0     // a, b, c: RS_Wave_Spawn
+#define RS_STEP_MID         1     // RS_Mid_Update
+#define RS_STEP_VILE        2     // RS_Vile_Tick
+#define RS_STEP_FINAL_RANK  3     // a: RS_Final_SpawnRank
+#define RS_STEP_FINAL_DONE  4     // RS_Final_Done
+
+function int RS_Slot_Team (int slot)
+{
+	return slot / RS_SLOTS_PER_TEAM;
+}
+
+// All of a team's formations spawn at the team's gate (MapSpot 31 Red, 34 Blue): with
+// rotation only one formation per team spawns at a time.
+function int RS_Slot_Gate (int slot)
+{
+	return RS_TID_GATE_BASE + RS_Slot_Team(slot) * RS_SLOTS_PER_TEAM;
+}
+
+// The team's next slot in the rotation after RS_TS_TEAM_TURN, or RS_NO_SLOT if none is active.
+function int RS_Team_NextSlot (int team)
+{
+	int base = team * RS_SLOTS_PER_TEAM, i, slot;
+	for (i = 1; i <= RS_SLOTS_PER_TEAM; i++)
+	{
+		slot = base + (rs_team_st[team][RS_TS_TEAM_TURN] - base + i + RS_SLOTS_PER_TEAM) % RS_SLOTS_PER_TEAM;
+		if (rs_slot_active[slot]) return slot;
+	}
+	return RS_NO_SLOT;
+}
+
+// How many waves pass before this slot's formation spawns: 0 = the next wave.
+function int RS_Slot_WavesUntil (int slot)
+{
+	int team = RS_Slot_Team(slot), base = team * RS_SLOTS_PER_TEAM, n = 0, i, s;
+	for (i = 1; i <= RS_SLOTS_PER_TEAM; i++)
+	{
+		s = base + (rs_team_st[team][RS_TS_TEAM_TURN] - base + i + RS_SLOTS_PER_TEAM) % RS_SLOTS_PER_TEAM;
+		if (!rs_slot_active[s]) continue;
+		if (s == slot) return n;
+		n++;
+	}
+	return 0;
+}
+
+function int RS_Tint_Trans (int slot, int profile)
+{
+	return 1 + slot * RS_TINT_COUNT + profile;
+}
+
+// Which slot owns a unit TID, or RS_NO_SLOT for anything else (buildings, players).
+function int RS_Tid_Slot (int tid)
+{
+	if (tid < RS_TID_UNIT_BASE || tid >= RS_TID_UNIT_BASE + RS_SLOTS * RS_TID_SLOT_SPAN)
+		return RS_NO_SLOT;
+	return (tid - RS_TID_UNIT_BASE) / RS_TID_SLOT_SPAN;
+}
+
+function void RS_Tint_Create (int index, int profile, int r, int g, int b)
+{
+	if (rs_tint_full[profile])
+	{
+		int fr = r * (RS_FULL_GAIN / 255), fg = g * (RS_FULL_GAIN / 255), fb = b * (RS_FULL_GAIN / 255);
+		int lr = r * (RS_FULL_FLOOR / 255), lg = g * (RS_FULL_FLOOR / 255), lb = b * (RS_FULL_FLOOR / 255);
+		CreateTranslation(index, 1:255 = %[lr, lg, lb]:[fr, fg, fb]);
+		return;
+	}
+	int dr = r / RS_SHADE_DIV, dg = g / RS_SHADE_DIV, db = b / RS_SHADE_DIV;
+	int r1 = r, g1 = g, b1 = b, dr1 = dr, dg1 = dg, db1 = db;
+	int r2 = r, g2 = g, b2 = b, dr2 = dr, dg2 = dg, db2 = db;
+	if (rs_tint_lohi[profile][3] == 0) { r1 = 0; g1 = 0; b1 = 0; dr1 = 0; dg1 = 0; db1 = 0; }
+	if (rs_tint_lohi[profile][5] == 0) { r2 = 0; g2 = 0; b2 = 0; dr2 = 0; dg2 = 0; db2 = 0; }
+	CreateTranslation(index,
+		rs_tint_lohi[profile][0]:rs_tint_lohi[profile][1] = [r, g, b]:[dr, dg, db],
+		rs_tint_lohi[profile][2]:rs_tint_lohi[profile][3] = [r1, g1, b1]:[dr1, dg1, db1],
+		rs_tint_lohi[profile][4]:rs_tint_lohi[profile][5] = [r2, g2, b2]:[dr2, dg2, db2]);
+}
+
+// Build every tint profile for one slot's colour.
+function void RS_Tint_Slot (int slot)
+{
+	for (int p = 0; p < RS_TINT_COUNT; p++)
+		RS_Tint_Create(RS_Tint_Trans(slot, p), p, rs_slot_rgb[slot][0], rs_slot_rgb[slot][1], rs_slot_rgb[slot][2]);
+}
+
+// Activate the first rs_red_players / rs_blue_players slots of each team (1-3; any mix,
+// e.g. 1v3 or 2v3); all start AI-driven and joining humans take them over.
+function void RS_Slots_Init (void)
+{
+	int slot, size_red = RS_Max(1, RS_Min(RS_SLOTS_PER_TEAM, GetCVar("rs_red_players")));
+	int size_blue = RS_Max(1, RS_Min(RS_SLOTS_PER_TEAM, GetCVar("rs_blue_players")));
+	for (slot = 0; slot < RS_SLOTS; slot++)
+	{
+		int size = size_red;
+		if (RS_Slot_Team(slot) == RS_TEAM_BLUE) size = size_blue;
+		rs_slot_player[slot] = RS_AI;
+		rs_slot_active[slot] = 0;
+		if (slot % RS_SLOTS_PER_TEAM < size)
+			rs_slot_active[slot] = ThingCount(T_NONE, RS_Slot_Gate(slot)) > 0;
+		rs_slot_tid_next[slot] = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN;
+		// Default commander alternates per slot so a 1v1 shows both (games switched off are skipped).
+		rs_slot_cmd[slot] = RS_Cmd_NextAllowed(slot % RS_CMD_PICK);
+		RS_Tint_Slot(slot);
+	}
+	for (slot = 0; slot < RS_MAX_PLAYERS; slot++)
+		rs_player_slot[slot] = RS_NO_SLOT;
+}
+
+// ---------------------------------------------------------------- Commanders by game
+
+function int RS_Race_On (int race)
+{
+	return GetCVar(rs_race_tab[race][RS_RT_CVAR]) != 0;
+}
+
+function int RS_Races_On (void)
+{
+	int n = 0;
+	for (int r = 0; r < RS_RACE_COUNT; r++) n += RS_Race_On(r);
+	return n;
+}
+
+// With every game off there would be no commander to play: that counts as every game on.
+function int RS_Cmd_Allowed (int cmd)
+{
+	if (RS_Race_On(rs_cmd_tab[cmd][RS_CT_RACE])) return 1;
+	return RS_Races_On() == 0;
+}
+
+// cmd if it may be picked, else the next commander of the picker that may. Hidden commanders
+// (index RS_CMD_PICK and up, reached by CVAR only) are left alone.
+function int RS_Cmd_NextAllowed (int cmd)
+{
+	if (cmd >= RS_CMD_PICK) return cmd;
+	for (int k = 0; k < RS_CMD_PICK; k++)
+	{
+		if (RS_Cmd_Allowed((cmd + k) % RS_CMD_PICK)) return (cmd + k) % RS_CMD_PICK;
+	}
+	return cmd;
+}
+
+// A random commander among those that may be picked.
+function int RS_Cmd_Random (void)
+{
+	int n = 0, c, pick;
+	for (c = 0; c < RS_CMD_PICK; c++) n += RS_Cmd_Allowed(c);
+	pick = Random(0, n - 1);
+	for (c = 0; c < RS_CMD_PICK; c++)
+	{
+		if (!RS_Cmd_Allowed(c)) continue;
+		if (!pick) return c;
+		pick--;
+	}
+	return 0;
+}
+
+// Before the match starts: a seat on a commander whose game is off moves to the next one that is on.
+function void RS_Cmd_Enforce (void)
+{
+	for (int s = 0; s < RS_SLOTS; s++) rs_slot_cmd[s] = RS_Cmd_NextAllowed(rs_slot_cmd[s]);
+}

@@ -1,0 +1,510 @@
+// Resolve the initial roster, team sizes, game settings and commander choices.
+
+#define RS_HIT_S_CTRL     20             // arg = slot: army on / off
+#define RS_HIT_S_CMD      21             // arg = slot: next commander
+#define RS_HIT_S_SEAT     22             // arg = slot: play this seat
+#define RS_HIT_S_SKILL    23
+#define RS_HIT_S_WAVE     24             // arg 0 = shorter, 1 = longer
+#define RS_HIT_S_FIRST    25             // arg 0 = shorter, 1 = longer
+#define RS_HIT_S_START    26
+#define RS_HIT_S_SPEC     27             // toggle: play / spectate
+#define RS_HIT_S_PICK     28             // arg = picker cell: a commander, or RS_CMD_PICK = Random
+#define RS_HIT_S_TIME     29             // next time limit (RS_Setup_NextTime)
+#define RS_HIT_S_STRAT    30             // arg = slot: next AI strategy (rs_ai.acs RS_AI_SetPlan)
+#define RS_HIT_S_GAME     31             // arg = game (rs_race_name): its commanders on / off
+
+#define RS_SET_HEAD_Y     64
+#define RS_SET_ROW_Y      82
+#define RS_SET_ROW_H      18
+#define RS_SET_TEAM_GAP   12
+#define RS_SET_CTRL_X     130
+#define RS_SET_CTRL_W     100
+#define RS_SET_CMD_X      240
+#define RS_SET_CMD_W      150
+#define RS_SET_STRAT_X    392            // AI seats' strategy (tools/ai-strategies.toml, then the build orders)
+#define RS_SET_STRAT_W    84
+#define RS_SET_SEAT_X     480
+#define RS_SET_SEAT_W     120
+#define RS_SET_GAME_Y     204            // GAMES row (commanders by game), between the seats and the options
+#define RS_SET_GAME_X     84
+#define RS_SET_GAME_W     64
+#define RS_SET_OPT_Y      222
+#define RS_SET_MINUS_X    250
+#define RS_SET_PLUS_X     282
+#define RS_SET_BTN_W      24
+#define RS_SET_TIME_ROW   3              // option rows under AI difficulty: 1 wave, 2 first wave, 3 time limit, 4 spectate
+#define RS_SET_SPEC_ROW   4
+#define RS_SET_START_Y    316
+#define RS_SET_START_W    220
+#define RS_SET_STEP       5              // seconds per [-] / [+] click
+#define RS_SET_MAX_SECS   120
+
+// Commander picker: one board icon (RSI<unit>, rs_cmd_icon) per commander plus a "?" cell
+// for Random, for the seat being edited (rs_set_edit). Cells are a board cell (40x32) plus
+// a gap; icons are drawn at RS_ICON_RES like the FORM board.
+#define RS_PICK_X         330
+#define RS_PICK_LABEL_Y   222
+#define RS_PICK_Y         236
+#define RS_PICK_COLS      6
+#define RS_PICK_W         44
+#define RS_PICK_H         36
+#define RS_PICK_OFF_ALPHA 0.35           // a commander whose game is switched off
+
+str rs_skill_name[3] = { "\cdEasy", "\cfNormal", "\cgHard" };
+str rs_setup_note = "";
+int rs_set_edit;                         // seat whose commander the picker sets
+int rs_slot_rand[RS_SLOTS];              // 1 = roll this seat's commander at START
+
+function int RS_Pick_CellX (int cell) { return RS_PICK_X + (cell % RS_PICK_COLS) * RS_PICK_W; }
+function int RS_Pick_CellY (int cell) { return RS_PICK_Y + (cell / RS_PICK_COLS) * RS_PICK_H; }
+
+// The picker cell that shows a seat's choice: its commander, or the Random cell.
+function int RS_Pick_Cell (int slot)
+{
+	if (rs_slot_rand[slot]) return RS_CMD_PICK;
+	return rs_slot_cmd[slot];
+}
+
+function str RS_Pick_Name (int cell)
+{
+	if (cell >= RS_CMD_PICK) return "\ciRandom";
+	if (!RS_Cmd_Allowed(cell)) return StrParam(s:"\cu", s:rs_cmd_name[cell], s:" (", s:rs_race_tab[rs_cmd_tab[cell][RS_CT_RACE]][RS_RT_NAME], s:" is off)");
+	return StrParam(s:"\cj", s:rs_cmd_name[cell]);
+}
+
+// One picker graphic (icon or frame) with its top-left corner on a cell (icon pixels).
+function void RS_Pick_Graphic (int id, str graphic, int cell, int alpha)
+{
+	RS_Hud_Font(graphic);
+	RS_Hud_Put(id, (((RS_Pick_CellX(cell) + 2) * RS_ICON_RES) << 16) + 0.1, (((RS_Pick_CellY(cell) + 2) * RS_ICON_RES) << 16) + 0.1, alpha, StrParam(s:"A"));
+}
+
+// Picker icons: frames first (lower ids draw on top) on the edited seat's choice and the
+// hovered cell, then one icon per commander, faint when its game is switched off. The "?" of
+// Random is text (RS_Setup_Draw).
+function void RS_Setup_DrawPicker (int slot)
+{
+	int id = RS_ID_ICON, c, alpha;
+	SetHudSize(RS_HUD_W * RS_ICON_RES, RS_HUD_H * RS_ICON_RES, 0);
+	if (rs_slot_active[rs_set_edit]) RS_Pick_Graphic(id++, "RSIF1", RS_Pick_Cell(rs_set_edit), -1);
+	if (rs_hud_tab[slot][RS_HS_HOVER_KIND] == RS_HIT_S_PICK) RS_Pick_Graphic(id++, "RSIF1", rs_hud_tab[slot][RS_HS_HOVER_ARG], -1);
+	for (c = 0; c < RS_CMD_PICK; c++)
+	{
+		alpha = -1;
+		if (!RS_Cmd_Allowed(c)) alpha = RS_PICK_OFF_ALPHA;
+		RS_Pick_Graphic(id++, StrParam(s:"RSI", d:rs_cmd_icon[c]), c, alpha);
+	}
+	while (id < RS_ID_ICON + RS_ID_ICON_N) RS_Hud_Blank(id++);
+	RS_Hud_Font("SMALLFONT");
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+}
+
+// At START: every active seat set to Random gets a commander now.
+function void RS_Setup_RollRandom (void)
+{
+	for (int s = 0; s < RS_SLOTS; s++)
+	{
+		if (!rs_slot_active[s] || !rs_slot_rand[s]) continue;
+		rs_slot_cmd[s] = RS_Cmd_Random();
+		rs_slot_rand[s] = 0;
+		if (RS_Log_On()) Log(s:"RSLOG setup-random slot=", d:s, s:" cmd=", s:rs_cmd_name[rs_slot_cmd[s]]);
+	}
+}
+
+function int RS_Setup_NextTime (int minutes)
+{
+	if (minutes < 20) return 20;
+	if (minutes < 30) return 30;
+	if (minutes < 45) return 45;
+	if (minutes < 60) return 60;
+	return 0;
+}
+
+// A seat's AI strategy as the STRATEGY column shows it: the doctrine's name, or "Order <n>"
+// (the full name shows on the status line when clicked). Before any click: the CVARs' choice.
+function str RS_Setup_StratText (int s)
+{
+	if (!rs_ai_tab[s][RS_AS_PICKED]) RS_AI_PlanInit(s);
+	int plan = RS_AI_PlanOf(s);
+	if (plan >= RS_DOCTRINES) return StrParam(s:"\ckOrder ", d:plan - RS_DOCTRINES + 1);
+	return StrParam(s:"\ck", s:rs_doc_name[plan]);
+}
+
+function int RS_Setup_RowY (int slot)
+{
+	return RS_SET_ROW_Y + slot * RS_SET_ROW_H + RS_Slot_Team(slot) * RS_SET_TEAM_GAP;
+}
+
+function int RS_Setup_TeamArmies (int team)
+{
+	int n = 0;
+	for (int s = team * RS_SLOTS_PER_TEAM; s < (team + 1) * RS_SLOTS_PER_TEAM; s++) n += rs_slot_active[s];
+	return n;
+}
+
+// ---------------------------------------------------------------- Hit testing
+
+function void RS_Setup_HitTest (int slot)
+{
+	int x = rs_hud_tab[slot][RS_HS_CX], y = rs_hud_tab[slot][RS_HS_CY], s, row_y;
+	RS_Hud_Hit(slot, RS_HIT_NONE, 0);
+	for (s = 0; s < RS_SLOTS; s++)
+	{
+		row_y = RS_Setup_RowY(s);
+		if (RS_Hud_In(x, y, RS_SET_CTRL_X, row_y, RS_SET_CTRL_W, RS_SET_ROW_H)) { RS_Hud_Hit(slot, RS_HIT_S_CTRL, s); return; }
+		if (RS_Hud_In(x, y, RS_SET_CMD_X, row_y, RS_SET_CMD_W, RS_SET_ROW_H)) { RS_Hud_Hit(slot, RS_HIT_S_CMD, s); return; }
+		if (RS_Hud_In(x, y, RS_SET_STRAT_X, row_y, RS_SET_STRAT_W, RS_SET_ROW_H)) { RS_Hud_Hit(slot, RS_HIT_S_STRAT, s); return; }
+		if (RS_Hud_In(x, y, RS_SET_SEAT_X, row_y, RS_SET_SEAT_W, RS_SET_ROW_H)) { RS_Hud_Hit(slot, RS_HIT_S_SEAT, s); return; }
+	}
+	for (s = 0; s <= RS_CMD_PICK; s++)
+	{
+		if (RS_Hud_In(x, y, RS_Pick_CellX(s), RS_Pick_CellY(s), RS_PICK_W, RS_PICK_H)) { RS_Hud_Hit(slot, RS_HIT_S_PICK, s); return; }
+	}
+	for (s = 0; s < RS_RACE_COUNT; s++)
+	{
+		if (RS_Hud_In(x, y, RS_SET_GAME_X + s * RS_SET_GAME_W, RS_SET_GAME_Y, RS_SET_GAME_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_S_GAME, s); return; }
+	}
+	if (RS_Hud_In(x, y, RS_LEFT_X, RS_SET_OPT_Y, RS_SET_MINUS_X - RS_LEFT_X, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_S_SKILL, 0); return; }
+	for (s = 0; s < 2; s++)
+	{
+		row_y = RS_SET_OPT_Y + (s + 1) * RS_SET_ROW_H;
+		if (RS_Hud_In(x, y, RS_SET_MINUS_X, row_y, RS_SET_BTN_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_S_WAVE + s, 0); return; }
+		if (RS_Hud_In(x, y, RS_SET_PLUS_X, row_y, RS_SET_BTN_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_S_WAVE + s, 1); return; }
+	}
+	if (RS_Hud_In(x, y, RS_LEFT_X, RS_SET_OPT_Y + RS_SET_TIME_ROW * RS_SET_ROW_H, RS_SET_START_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_S_TIME, 0); return; }
+	if (RS_Hud_In(x, y, RS_LEFT_X, RS_SET_OPT_Y + RS_SET_SPEC_ROW * RS_SET_ROW_H, RS_SET_START_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_S_SPEC, 0); return; }
+	if (RS_Hud_In(x, y, RS_LEFT_X, RS_SET_START_Y, RS_SET_START_W, RS_LINE_H)) RS_Hud_Hit(slot, RS_HIT_S_START, 0);
+}
+
+// ---------------------------------------------------------------- Drawing
+
+function void RS_Setup_Draw (int pn)
+{
+	int slot = rs_player_slot[pn], id = RS_ID_TEXT, s, y, team;
+	str text, color;
+
+	// The page shows what START would use: the game switches can also change from the Options
+	// menu or the console while it is open.
+	RS_Cmd_Enforce();
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	RS_Hud_Font("RSPANEL");
+	RS_Hud_Put(RS_ID_PANEL, (RS_PANEL_X << 16) + 0.1, (RS_PANEL_Y << 16) + 0.1, 0.85, StrParam(s:"A"));
+	RS_Hud_Font("SMALLFONT");
+
+	RS_Hud_Text(id++, RS_LEFT_X, RS_TAB_Y, "\cfMATCH SETUP   \cuthe match starts when you click START");
+	RS_Hud_Text(id++, RS_LEFT_X, RS_SET_HEAD_Y, "\cuSEAT");
+	RS_Hud_Text(id++, RS_SET_CTRL_X, RS_SET_HEAD_Y, "\cuARMY");
+	RS_Hud_Text(id++, RS_SET_CMD_X, RS_SET_HEAD_Y, "\cuCOMMANDER \cj(click)");
+	RS_Hud_Text(id++, RS_SET_STRAT_X, RS_SET_HEAD_Y, "\cuAI STRATEGY \cj(click)");
+	for (s = 0; s < RS_SLOTS; s++)
+	{
+		y = RS_Setup_RowY(s);
+		team = RS_Slot_Team(s);
+		color = "\cg";
+		if (team == RS_TEAM_BLUE) color = "\cn";     // light blue: dark blue is unreadable on the panel
+		RS_Hud_Text(id++, RS_LEFT_X, y, StrParam(s:RS_Hud_SeatColor(s), s:" ", s:color, s:"(", s:rs_team_name[team], s:")"));
+
+		if (rs_slot_player[s] == pn) text = "\cdYOU";
+		else if (rs_slot_player[s] != RS_AI) text = StrParam(s:"\cn", n:rs_slot_player[s] + 1);   // the player's name
+		else if (rs_slot_active[s]) text = "\cjAI";
+		else text = "\cuoff";
+		RS_Hud_Text(id++, RS_SET_CTRL_X, y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_S_CTRL, s), text));
+
+		text = "\cu-";
+		if (rs_slot_active[s]) text = RS_Pick_Name(RS_Pick_Cell(s));
+		if (s == rs_set_edit) text = StrParam(s:"\cf> ", s:text);   // the seat the picker sets
+		RS_Hud_Text(id++, RS_SET_CMD_X, y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_S_CMD, s), text));
+
+		if (rs_slot_player[s] == RS_AI)
+			RS_Hud_Text(id++, RS_SET_SEAT_X, y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_S_SEAT, s), "\cjplay here"));
+		// The AI seat's strategy (rs_ai.acs RS_AI_PlanInit reads the CVARs until one is clicked here).
+		if (rs_slot_player[s] == RS_AI && rs_slot_active[s])
+			RS_Hud_Text(id++, RS_SET_STRAT_X, y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_S_STRAT, s), RS_Setup_StratText(s)));
+	}
+
+	// GAMES: whose commanders may be picked or rolled (rs_core.acs RS_Cmd_Allowed). Green = on.
+	RS_Hud_Text(id++, RS_LEFT_X, RS_SET_GAME_Y, "\cuGAMES");
+	for (s = 0; s < RS_RACE_COUNT; s++)
+	{
+		color = "\cd";
+		if (!RS_Race_On(s)) color = "\cu";
+		RS_Hud_Text(id++, RS_SET_GAME_X + s * RS_SET_GAME_W, RS_SET_GAME_Y,
+			RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_S_GAME, s), StrParam(s:color, s:rs_race_tab[s][RS_RT_NAME])));
+	}
+
+	RS_Hud_Text(id++, RS_LEFT_X, RS_SET_OPT_Y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_S_SKILL, 0),
+		StrParam(s:"\cjAI difficulty: ", s:rs_skill_name[RS_AI_Skill()])));
+	for (s = 0; s < 2; s++)
+	{
+		y = RS_SET_OPT_Y + (s + 1) * RS_SET_ROW_H;
+		if (s == 0) text = StrParam(s:"\cjWave every \ck", d:RS_Wave_Seconds(), s:"s");
+		else text = StrParam(s:"\cjFirst wave after \ck", d:RS_First_Wave_Seconds(), s:"s");
+		RS_Hud_Text(id++, RS_LEFT_X + 12, y, text);
+		color = "\cj";
+		if (RS_Hud_Hovering(slot, RS_HIT_S_WAVE + s, 0)) color = "\cf";
+		RS_Hud_Text(id++, RS_SET_MINUS_X, y, StrParam(s:color, s:"[-]"));
+		color = "\cj";
+		if (RS_Hud_Hovering(slot, RS_HIT_S_WAVE + s, 1)) color = "\cf";
+		RS_Hud_Text(id++, RS_SET_PLUS_X, y, StrParam(s:color, s:"[+]"));
+	}
+
+	// Picker label: the hovered cell's name, else whose commander the picker sets.
+	team = RS_Slot_Team(rs_set_edit);
+	text = StrParam(s:"\cuPick for ", s:RS_Hud_SeatColor(rs_set_edit), s:"\cu: ",
+		s:RS_Pick_Name(RS_Pick_Cell(rs_set_edit)));
+	if (!rs_slot_active[rs_set_edit]) text = StrParam(s:"\cuPick for ", s:RS_Hud_SeatColor(rs_set_edit), s:"\cu: army off");
+	if (rs_hud_tab[slot][RS_HS_HOVER_KIND] == RS_HIT_S_PICK) text = RS_Pick_Name(rs_hud_tab[slot][RS_HS_HOVER_ARG]);
+	RS_Hud_Text(id++, RS_PICK_X, RS_PICK_LABEL_Y, text);
+	RS_Hud_Font("BIGFONT");
+	RS_Hud_Put(id++, ((RS_Pick_CellX(RS_CMD_PICK) + RS_PICK_W / 2) << 16), ((RS_Pick_CellY(RS_CMD_PICK) + RS_PICK_H / 2) << 16), -1, StrParam(s:"\ci?"));
+	RS_Hud_Font("SMALLFONT");
+
+	text = "\cjTime limit: \cuoff";
+	if (RS_Time_Limit()) text = StrParam(s:"\cjTime limit: \ck", d:RS_Time_Limit(), s:" min \cuthen the Final Battle");
+	RS_Hud_Text(id++, RS_LEFT_X, RS_SET_OPT_Y + RS_SET_TIME_ROW * RS_SET_ROW_H, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_S_TIME, 0), text));
+
+	text = "\cjYou: \cdplay your seat";
+	if (RS_SelfPlay_Wanted()) text = "\cjYou: \cdplay both teams \cu(B yours, M theirs)";
+	if (RS_Spec_Wanted()) text = "\cjYou: \cfspectate (every seat is AI)";
+	RS_Hud_Text(id++, RS_LEFT_X, RS_SET_OPT_Y + RS_SET_SPEC_ROW * RS_SET_ROW_H, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_S_SPEC, 0), text));
+
+	text = StrParam(s:"\cdSTART MATCH  \cu", d:RS_Setup_TeamArmies(RS_TEAM_RED), s:" v ", d:RS_Setup_TeamArmies(RS_TEAM_BLUE));
+	RS_Hud_Text(id++, RS_LEFT_X, RS_SET_START_Y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_S_START, 0), text));
+
+	text = rs_setup_note;
+	if (text == "" && rs_hud_tab[slot][RS_HS_HOVER_KIND] == RS_HIT_S_GAME)
+		text = StrParam(s:"\cuClick: ", s:rs_race_tab[rs_hud_tab[slot][RS_HS_HOVER_ARG]][RS_RT_NAME], s:" commanders on / off (green = on).");
+	if (text == "") text = "\cuEach team spawns one army per wave, taking turns.";
+	RS_Hud_Text(id++, RS_LEFT_X, RS_STATUS_Y, text);
+
+	while (id < RS_ID_TEXT + RS_ID_TEXT_N) RS_Hud_Blank(id++);
+	RS_Setup_DrawPicker(slot);
+	RS_Hud_DrawCursor(slot);
+}
+
+// ---------------------------------------------------------------- Actions
+
+// Move the host to another seat; their cursor and open menu move with them.
+function void RS_Setup_Seat (int pn, int to)
+{
+	int from = rs_player_slot[pn];
+	if (from == to || rs_slot_player[to] != RS_AI) return;
+	rs_slot_active[to] = 1;
+	rs_slot_player[from] = RS_AI;
+	rs_slot_player[to] = pn;
+	rs_player_slot[pn] = to;
+	rs_hud_tab[to][RS_HS_CX] = rs_hud_tab[from][RS_HS_CX];
+	rs_hud_tab[to][RS_HS_CY] = rs_hud_tab[from][RS_HS_CY];
+	rs_hud_tab[to][RS_HS_INVERT] = rs_hud_tab[from][RS_HS_INVERT];
+	rs_hud_tab[to][RS_HS_OPEN] = 1;
+	rs_hud_tab[from][RS_HS_OPEN] = 0;
+}
+
+function void RS_Setup_Press (int pn)
+{
+	int slot = rs_player_slot[pn], kind = rs_hud_tab[slot][RS_HS_HOVER_KIND], arg = rs_hud_tab[slot][RS_HS_HOVER_ARG];
+	rs_setup_note = "";
+	if (kind == RS_HIT_S_CTRL)
+	{
+		if (rs_slot_player[arg] != RS_AI) rs_setup_note = "\cgA player sits there.";
+		else if (!rs_slot_active[arg]) rs_slot_active[arg] = 1;
+		else if (RS_Setup_TeamArmies(RS_Slot_Team(arg)) <= 1) rs_setup_note = "\cgEach team needs at least one army.";
+		else rs_slot_active[arg] = 0;
+	}
+	else if (kind == RS_HIT_S_CMD) rs_set_edit = arg;
+	else if (kind == RS_HIT_S_STRAT)
+	{
+		if (rs_slot_player[arg] != RS_AI || !rs_slot_active[arg]) return;
+		RS_AI_PlanInit(arg);                                     // starts from the CVARs' choice
+		RS_AI_SetPlan(arg, (RS_AI_PlanOf(arg) + 1) % RS_AI_PLANS);
+		rs_ai_tab[arg][RS_AS_PICKED] = 1;
+		rs_setup_note = StrParam(s:"\cj", s:RS_Hud_SeatColor(arg), s:"\cj: ", s:RS_AI_PlanName(RS_AI_PlanOf(arg)));
+	}
+	else if (kind == RS_HIT_S_PICK)
+	{
+		if (!rs_slot_active[rs_set_edit]) rs_setup_note = "\cgTurn that seat's army on first (ARMY column).";
+		else if (arg >= RS_CMD_PICK) rs_slot_rand[rs_set_edit] = 1;
+		else if (!RS_Cmd_Allowed(arg)) rs_setup_note = StrParam(s:"\cg", s:rs_race_tab[rs_cmd_tab[arg][RS_CT_RACE]][RS_RT_NAME], s:" commanders are off (GAMES row).");
+		else
+		{
+			rs_slot_cmd[rs_set_edit] = arg;
+			rs_slot_rand[rs_set_edit] = 0;
+		}
+	}
+	else if (kind == RS_HIT_S_GAME)
+	{
+		// The click runs on the server and sets the server's CVAR, so it works online, where a
+		// client's Options menu cannot change it. Seats on that game move on (RS_Cmd_Enforce).
+		if (RS_Race_On(arg) && RS_Races_On() <= 1) rs_setup_note = "\cgAt least one game stays on.";
+		else
+		{
+			SetCVar(rs_race_tab[arg][RS_RT_CVAR], !RS_Race_On(arg));
+			RS_Cmd_Enforce();
+			if (RS_Race_On(arg)) rs_setup_note = StrParam(s:"\cj", s:rs_race_tab[arg][RS_RT_NAME], s:" commanders: \cdon");
+			else rs_setup_note = StrParam(s:"\cj", s:rs_race_tab[arg][RS_RT_NAME], s:" commanders: \cgoff");
+			if (RS_Log_On()) Log(s:"RSLOG setup-game game=", s:rs_race_tab[arg][RS_RT_NAME], s:" on=", d:RS_Race_On(arg));
+		}
+	}
+	else if (kind == RS_HIT_S_SEAT) RS_Setup_Seat(pn, arg);
+	else if (kind == RS_HIT_S_SKILL) rs_set_skill = (RS_AI_Skill() + 1) % 3;
+	else if (kind == RS_HIT_S_WAVE)
+	{
+		if (arg) rs_set_wave = RS_Min(RS_SET_MAX_SECS, RS_Wave_Seconds() + RS_SET_STEP);
+		else rs_set_wave = RS_Max(RS_MIN_WAVE_SECONDS, RS_Wave_Seconds() - RS_SET_STEP);
+	}
+	else if (kind == RS_HIT_S_FIRST)
+	{
+		if (arg) rs_set_first = RS_Min(RS_SET_MAX_SECS, RS_First_Wave_Seconds() + RS_SET_STEP);
+		else rs_set_first = RS_Max(RS_MIN_WAVE_SECONDS, RS_First_Wave_Seconds() - RS_SET_STEP);
+	}
+	else if (kind == RS_HIT_S_SPEC)
+	{
+		// play your seat -> play both teams (rs_selfplay.acs; only while you are the one human) -> spectate
+		if (RS_Spec_Wanted()) { rs_set_spectate = 0; rs_set_both = 0; }
+		else if (RS_SelfPlay_Wanted() || !RS_SelfPlay_Alone()) { rs_set_both = 0; rs_set_spectate = 1; }
+		else rs_set_both = 1;
+	}
+	else if (kind == RS_HIT_S_TIME) rs_set_time = RS_Setup_NextTime(RS_Time_Limit());
+	else if (kind == RS_HIT_S_START)
+	{
+		rs_setup_open = 0;
+		rs_setup_done = 1;
+		RS_Cmd_Enforce();
+		RS_Setup_RollRandom();
+		RS_Hud_Clear();     // the picker icons are not part of the Command HUD
+		slot = rs_player_slot[pn];
+		if (RS_Spec_Wanted())
+		{
+			// The host watches: their seat goes back to the AI with its army and purse.
+			rs_hud_tab[slot][RS_HS_OPEN] = 0;
+			rs_slot_player[slot] = RS_AI;
+			rs_player_slot[pn] = RS_NO_SLOT;
+			RS_Spec_Begin(pn);
+			if (RS_Log_On()) Log(s:"RSLOG setup-start spectate red=", d:RS_Setup_TeamArmies(RS_TEAM_RED), s:" blue=", d:RS_Setup_TeamArmies(RS_TEAM_BLUE));
+			return;
+		}
+		rs_hud_tab[slot][RS_HS_PAGE] = RS_PAGE_ARMY;
+		RS_Hud_SetOpen(slot, 1);     // straight into the shop for the first wave
+		if (RS_Log_On()) Log(s:"RSLOG setup-start red=", d:RS_Setup_TeamArmies(RS_TEAM_RED),
+			s:" blue=", d:RS_Setup_TeamArmies(RS_TEAM_BLUE), s:" skill=", d:RS_AI_Skill(), s:" wave=", d:RS_Wave_Seconds(), s:" time-limit=", d:RS_Time_Limit());
+	}
+}
+
+// One tic of the setup page for the host (the script's activator). Mouse moves the
+// cursor, a click acts, and the page redraws on change and once a second.
+function void RS_Setup_Tick (int pn, int redraw)
+{
+	int slot = rs_player_slot[pn];
+	int dx = -GetPlayerInput(-1, INPUT_YAW) / RS_MOUSE_DIV;
+	int dy = -GetPlayerInput(-1, INPUT_PITCH) / RS_MOUSE_DIV;
+	int buttons = GetPlayerInput(-1, INPUT_BUTTONS);
+	int old = GetPlayerInput(-1, INPUT_OLDBUTTONS);
+	int kind = rs_hud_tab[slot][RS_HS_HOVER_KIND], arg = rs_hud_tab[slot][RS_HS_HOVER_ARG];
+	if (rs_hud_tab[slot][RS_HS_INVERT]) dy = -dy;
+	if (dx || dy)
+	{
+		rs_hud_tab[slot][RS_HS_CX] = RS_Max(0, RS_Min(RS_HUD_W - 8, rs_hud_tab[slot][RS_HS_CX] + dx));
+		rs_hud_tab[slot][RS_HS_CY] = RS_Max(0, RS_Min(RS_HUD_H - 8, rs_hud_tab[slot][RS_HS_CY] + dy));
+		RS_Setup_HitTest(slot);
+		RS_Hud_DrawCursor(slot);
+	}
+	if ((buttons & BT_ATTACK) && !(old & BT_ATTACK))
+	{
+		RS_Setup_Press(pn);
+		if (!rs_setup_open) return;
+		slot = rs_player_slot[pn];   // a seat change moves the cursor state
+		RS_Setup_HitTest(slot);
+		redraw = 1;
+	}
+	if (kind != rs_hud_tab[slot][RS_HS_HOVER_KIND] || arg != rs_hud_tab[slot][RS_HS_HOVER_ARG]) redraw = 1;
+	if (redraw) RS_Setup_Draw(pn);
+}
+
+function void RS_Setup_TestClicks (int pn, int start)
+{
+	int k;
+	RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_SEAT, 3);
+	RS_Setup_Press(pn);
+	for (k = 0; k < 9; k++)
+	{
+		if (k == 0) RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_CTRL, 1);
+		if (k == 1) RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_CTRL, 4);
+		if (k == 2) RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_CMD, 4);
+		if (k == 3) RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_PICK, RS_CMD_PROGRAMMER);
+		if (k == 4) RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_CMD, 1);
+		if (k == 5) RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_PICK, RS_CMD_PICK);
+		if (k == 6) RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_SKILL, 0);
+		if (k == 7) RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_WAVE, 1);
+		if (k == 8) RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_TIME, 0);
+		RS_Setup_Press(pn);
+	}
+	// rs_test_setup_game: one click on that game's chip of the GAMES row (-1 = none).
+	if (GetCVar("rs_test_setup_game") >= 0)
+	{
+		RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_GAME, GetCVar("rs_test_setup_game") % RS_RACE_COUNT);
+		RS_Setup_Press(pn);
+	}
+	// rs_test_setup_you: that many clicks on the "You:" row (1 = play both teams, 2 = spectate).
+	for (k = 0; k < GetCVar("rs_test_setup_you"); k++)
+	{
+		RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_SPEC, 0);
+		RS_Setup_Press(pn);
+	}
+	rs_hud_tab[rs_player_slot[pn]][RS_HS_CX] = RS_Pick_CellX(RS_CMD_DSPARIL) + RS_PICK_W / 2;
+	rs_hud_tab[rs_player_slot[pn]][RS_HS_CY] = RS_Pick_CellY(RS_CMD_DSPARIL) + RS_PICK_H / 2;
+	if (start)
+	{
+		RS_Hud_Hit(rs_player_slot[pn], RS_HIT_S_START, 0);
+		RS_Setup_Press(pn);
+		return;
+	}
+	RS_Setup_HitTest(rs_player_slot[pn]);
+	RS_Setup_Draw(pn);
+}
+
+// Called by RS_Commander_Enter for the first player in, before wave 1.
+// Whether the match must still wait for MATCH SETUP. With rs_setup on, nothing starts
+// until a host presses START, however long the first player takes to enter (a joining
+// client can take seconds). Off with rs_setup 0 (headless runs) and in test scenes 1-19.
+function int RS_Setup_Pending (void)
+{
+	int scene = GetCVar("rs_test_hud");
+	if (rs_setup_done || !GetCVar("rs_setup")) return 0;
+	if (scene > 0 && scene != RS_SCENE_SETUP && scene != RS_SCENE_SETUP_START) return 0;
+	return 1;
+}
+
+// MATCH SETUP has no host yet (none joined, or the host left before START) and player pn may take
+// it: the next seated player to enter, or any seated player's loop, takes it (riftstrike.acs
+// RS_Commander_Run). With the server CVAR rs_host set to a player name (the server owner's), only
+// that player may: friends who connect first wait for them instead of setting the match up.
+// The server console can always start the match without the page: rs_setup 0.
+function int RS_Setup_Vacant (int pn)
+{
+	if (GetCVar("rs_test_hud") || !GetCVar("rs_setup") || rs_setup_host >= 0 || rs_setup_done) return 0;
+	str host = GetCVarString("rs_host");
+	return !StrLen(host) || !StrICmp(host, StrParam(n:pn + 1));
+}
+
+// A seated player who is not the host, before START: no Command menu yet (no buying while the
+// host can still change this seat's commander), just who they are waiting for.
+function void RS_Setup_Wait (int pn)
+{
+	if (rs_setup_host >= 0)
+		Print(s:"\cdRift Strike\cj: waiting for \cf", n:rs_setup_host + 1, s:"\cj to start the match (MATCH SETUP)");
+	else if (StrLen(GetCVarString("rs_host")))
+		Print(s:"\cdRift Strike\cj: waiting for \cf", s:GetCVarString("rs_host"), s:"\cj to join and start the match");
+	else Print(s:"\cdRift Strike\cj: waiting for the match to start");
+}
+
+function void RS_Setup_Begin (int pn)
+{
+	int slot = rs_player_slot[pn];
+	rs_setup_host = pn;
+	rs_setup_open = 1;
+	rs_set_edit = slot;
+	rs_hud_tab[slot][RS_HS_OPEN] = 1;
+	SetPlayerProperty(0, 1, PROP_TOTALLYFROZEN);
+	RS_Setup_HitTest(slot);
+	RS_Setup_Draw(pn);
+}

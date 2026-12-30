@@ -1,0 +1,928 @@
+// Track income, map control and bounties. Validate purchases and drive formation placement.
+
+#define RS_DEBUG            0        // 1 = also log every purchase, upgrade and input (RSLOG dbg-*)
+#define RS_START_GOLD       400
+#define RS_INCOME_PER_MIN   200          // base gold per minute, paid every second
+#define RS_GEYSER_PCT       10           // income bonus per geyser level (DS gas: +0.5 of 7.5 a second, +6.7%)
+#define RS_MIDDLE_PCT       15           // income bonus for the team holding the middle
+#define RS_SELL_PCT         75
+#define RS_GEYSERS          2
+#define RS_GEYSER_MAX       3
+#define RS_BASTION_GOLD     250          // to every player of the destroying team
+
+#define RS_GRID_COLS        14
+#define RS_GRID_ROWS        6
+#define RS_CELLS            84
+#define RS_CELL_EMPTY       -1
+#define RS_COVERED_BASE     -100         // covered cell = RS_COVERED_BASE - anchor cell
+#define RS_ROW_SPACING      64   // map units between formation rows
+#define RS_COL_SPACING      96   // between columns: 13 gaps = 1248 of the 2560-wide lane
+#define RS_GOAL_LANE        0    // RS_Unit_Spawn goal: this column's lane goal
+#define RS_LANE_GOAL_TID    700  // + team * RS_LANE_TEAM_SPAN + column (700-713 Red, 720-733 Blue)
+#define RS_LANE_TEAM_SPAN   20
+#define RS_CRESCENT         192  // map units the outermost columns spawn ahead of the centre
+// Flyers (RS_UT_CAT RS_CAT_AIR) spawn at cruise height, staggered by column so they do
+// not stack. They stay up because a floater drifts towards its target's height and, while
+// rushing, its target is its lane goal, which floats at RS_AIR_CRUISE (RS_Lane_Init). In a
+// fight they drop to the enemy's height, then climb back.
+#define RS_FINAL_GAP        384  // Final Battle: a front row's centre this far from the midline (wings 192 nearer)
+#define RS_FINAL_RANK       448  // and each further formation of a team this much deeper (its rows + one row gap)
+#define RS_AIR_CRUISE       128
+#define RS_AIR_STAGGER      24
+
+// Buy results (shown by the HUD).
+#define RS_BUY_OK           0
+#define RS_BUY_LOCKED       1
+#define RS_BUY_GOLD         2
+#define RS_BUY_TIERLOCK     3        // the unit's tier is not unlocked yet
+#define RS_BUY_SPACE        4
+#define RS_BUY_BUSY         5        // a tier is already researching, or a geyser already building
+#define RS_BUY_MAXED        6
+#define RS_BUY_NEEDTIER     7        // upgrade level needs a higher tier first
+// 8-10 are HUD notes (RS_NOTE_MOVED .. RS_NOTE_MORPHED, rs_hud.acs share rs_buy_note)
+#define RS_BUY_NOUNIT       11       // a unit's upgrade or ability before one of it is placed (RS_Field_Value)
+#define RS_BUY_UNIQUE       12       // a `unique` unit that is already on the board (RS_Unit_Limit)
+#define RS_BUY_HEROCAP      13       // a `hero` unit with the commander's hero_cap reached
+
+int rs_gold[RS_SLOTS];
+int rs_gold_frac[RS_SLOTS];               // sub-gold remainder, in 1/60 gold
+int rs_gas_left[RS_SLOTS][RS_GEYSERS];    // tics left on each geyser's build (no income while any builds)
+int rs_gas_len[RS_SLOTS][RS_GEYSERS];     // that build's whole length in tics (HUD bar)
+int rs_mid_team = -1;                     // team holding the middle, or -1 until a team first crosses
+int rs_core_dying;                        // a CORE entered its death: no unit spawns any more (RS_Core_Dying, riftstrike.acs)
+int rs_geyser[RS_SLOTS][RS_GEYSERS];
+int rs_form[RS_SLOTS][RS_CELLS];
+int rs_form_paid[RS_SLOTS][RS_CELLS];     // gold paid for the unit anchored at the cell (sell refund base)
+int rs_form_fresh[RS_SLOTS][RS_CELLS];    // 1 while the unit anchored at the cell has not spawned in a wave (full refund)
+int rs_slot_goal[RS_SLOTS];               // lane goal of each slot's units (for re-goaling after a raise)
+int rs_hero_used[RS_SLOTS];               // 1 once the slot used its commander's half-price first hero (RS_CT_FIRSTHALF)
+
+// Research state (actions in rs_research.acs). Tier = highest unit tier a slot may buy.
+#define RS_UP_MELEE         0            // upgrade kinds; the three Weapons kinds equal RS_UT_CAT
+#define RS_UP_RANGED        1
+#define RS_UP_AIR           2
+#define RS_UP_GARMOR        3
+#define RS_UP_AARMOR        4
+#define RS_UP_CARAPACE      5            // melee units only (RS_UT_CAT 0): less damage taken, on top of Ground Armor
+#define RS_UP_FRENZY        6            // melee units only: faster melee attacks (one level, RS_Up_Levels)
+#define RS_FRENZY_SPEED_PCT 125
+#define RS_UPGRADES         7
+#define RS_UP_MAX           3            // levels of every kind but Melee Frenzy
+#define RS_CAT_AIR          2
+int rs_tier[RS_SLOTS];
+int rs_up[RS_SLOTS][RS_UPGRADES];
+int rs_research[RS_SLOTS][RS_ABILITY_COUNT];
+int rs_unitup[RS_SLOTS][RS_UNITUP_COUNT];   // 1 once that unit upgrade is bought
+
+// Geysers are income upgrades (Direct Strike's gas): each level adds RS_GEYSER_PCT
+// to the owner's income, but income pauses while it builds. Cost and pause go by the
+// slot's n-th geyser level overall (either geyser), so every level costs more than the last,
+// as DS gas does (150/225/300/375 minerals). Payback, counting the pause, at base income:
+// 1st ~5.4 min, 2nd ~9 min, 3rd ~13 min, 6th ~25 min; a 15-25 min match pays for 2-3.
+int rs_geyser_gold[7]  = { 0, 75, 125, 175, 225, 275, 325 };   // gold for the n-th level
+int rs_geyser_pause[7] = { 0, 10, 15, 20, 25, 30, 35 };        // seconds of paused income while it builds
+
+function void RS_Econ_Init (void)
+{
+	for (int slot = 0; slot < RS_SLOTS; slot++)
+	{
+		rs_gold[slot] = RS_START_GOLD;
+		if (GetCVar("rs_test_start_gold") > 0) rs_gold[slot] = GetCVar("rs_test_start_gold");   // tests: full boards fast
+		rs_gold_frac[slot] = 0;
+		for (int g = 0; g < RS_GEYSERS; g++) { rs_geyser[slot][g] = 0; rs_gas_left[slot][g] = 0; rs_gas_len[slot][g] = 0; }
+		rs_tier[slot] = 1;
+		for (int k = 0; k < RS_UPGRADES; k++) rs_up[slot][k] = 0;
+		for (int a = 0; a < RS_ABILITY_COUNT; a++) rs_research[slot][a] = 0;
+		for (int up = 0; up < RS_UNITUP_COUNT; up++) rs_unitup[slot][up] = 0;
+		for (int c = 0; c < RS_CELLS; c++) rs_form[slot][c] = RS_CELL_EMPTY;
+		rs_hero_used[slot] = 0;
+	}
+}
+
+function int RS_Gas_Building (int slot)
+{
+	int n = 0;
+	for (int g = 0; g < RS_GEYSERS; g++) if (rs_gas_left[slot][g] > 0) n++;
+	return n;
+}
+
+// The building geyser with the most tics left, or -1: the one the status bar shows.
+function int RS_Gas_Longest (int slot)
+{
+	int best = -1;
+	for (int g = 0; g < RS_GEYSERS; g++)
+		if (rs_gas_left[slot][g] > 0 && (best < 0 || rs_gas_left[slot][g] > rs_gas_left[slot][best])) best = g;
+	return best;
+}
+
+// Total geyser levels a slot has built (each worth RS_GEYSER_PCT).
+function int RS_Geyser_Levels (int slot)
+{
+	int total = 0;
+	for (int g = 0; g < RS_GEYSERS; g++) total += rs_geyser[slot][g];
+	return total;
+}
+
+// Income bonus percent for a slot: geysers plus middle control.
+function int RS_Income_Pct (int slot)
+{
+	int pct = RS_Geyser_Levels(slot) * RS_GEYSER_PCT;
+	if (rs_mid_team == RS_Slot_Team(slot)) pct += RS_MIDDLE_PCT;
+	return pct;
+}
+
+// Current gold per minute for a slot (0 while a geyser is building).
+function int RS_Income_PerMin (int slot)
+{
+	if (RS_Gas_Building(slot)) return 0;
+	return RS_INCOME_PER_MIN * (100 + RS_Income_Pct(slot)) / 100;
+}
+
+#define RS_MID_LOGO_TAG   9701
+#define RS_MID_LOGO_STEPS 8
+#define RS_MID_LOGO_TICS  3
+#define RS_MID_LOGO_IDLE  7    // tics between looks at the holder while the colour is right
+script "RS_Mid_LogoFade" OPEN
+{
+	int pos = 0, want;
+	while (TRUE)
+	{
+		want = 0;
+		if (rs_mid_team == RS_TEAM_RED) want = -RS_MID_LOGO_STEPS;
+		else if (rs_mid_team == RS_TEAM_BLUE) want = RS_MID_LOGO_STEPS;
+		if (pos == want) { Delay(RS_MID_LOGO_IDLE); continue; }
+		if (pos < want) pos++;
+		else pos--;
+		if (pos < 0) ChangeFloor(RS_MID_LOGO_TAG, StrParam(s:"DKMIDR", d:-pos));
+		else if (pos > 0) ChangeFloor(RS_MID_LOGO_TAG, StrParam(s:"DKMIDB", d:pos));
+		else ChangeFloor(RS_MID_LOGO_TAG, "DK339200");   // maps/rsrift1-tiles.toml: Duke's own logo
+		if (pos == want && RS_Log_On()) Log(s:"RSLOG mid-logo team=", d:rs_mid_team);
+		Delay(RS_MID_LOGO_TICS);
+	}
+}
+
+function void RS_Mid_Update (void)
+{
+	// ACC has no local arrays: one counter per team.
+	int ahead_red = 0, ahead_blue = 0, slot, tid, team;
+	for (slot = 0; slot < RS_SLOTS; slot++)
+	{
+		if (!rs_slot_active[slot]) continue;
+		team = RS_Slot_Team(slot);
+		for (tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN; tid++)
+		{
+			if (ThingCount(T_NONE, tid) == 0) continue;
+			if (GetActorProperty(tid, APROP_Health) <= 0) continue;
+			if ((GetActorX(tid) >> 16) * RS_Team_Dir(team) <= 0) continue;
+			if (team == RS_TEAM_RED) ahead_red++;
+			else ahead_blue++;
+		}
+	}
+	if (ahead_red > ahead_blue) rs_mid_team = RS_TEAM_RED;
+	if (ahead_blue > ahead_red) rs_mid_team = RS_TEAM_BLUE;
+}
+
+// Pay one second of income to every active slot. Called once a second.
+function void RS_Econ_Tick (void)
+{
+	for (int slot = 0; slot < RS_SLOTS; slot++)
+	{
+		if (!rs_slot_active[slot]) continue;
+		if (RS_Gas_Building(slot))
+		{
+			// Both builds run at once: each counts down, and income stays paused until both end.
+			for (int g = 0; g < RS_GEYSERS; g++) if (rs_gas_left[slot][g] > 0) rs_gas_left[slot][g] = RS_Max(0, rs_gas_left[slot][g] - 35);
+			continue;
+		}
+		rs_gold_frac[slot] += RS_Income_PerMin(slot);           // per minute = 1/60 gold per second
+		rs_gold[slot] += rs_gold_frac[slot] / 60;
+		rs_gold_frac[slot] %= 60;
+	}
+}
+
+// Gold and seconds of paused income for the slot's next geyser level (either geyser).
+function int RS_Geyser_Cost (int slot)
+{
+	return rs_geyser_gold[RS_Min(RS_GEYSERS * RS_GEYSER_MAX, RS_Geyser_Levels(slot) + 1)];
+}
+
+function int RS_Geyser_Stall (int slot)
+{
+	return rs_geyser_pause[RS_Min(RS_GEYSERS * RS_GEYSER_MAX, RS_Geyser_Levels(slot) + 1)];
+}
+
+// Returns an RS_BUY_* result.
+function int RS_Geyser_Upgrade (int slot, int g)
+{
+	int next = rs_geyser[slot][g] + 1, cost = RS_Geyser_Cost(slot), pause = RS_Geyser_Stall(slot) * 35;
+	if (next > RS_GEYSER_MAX) return RS_BUY_MAXED;
+	if (rs_gas_left[slot][g] > 0) return RS_BUY_BUSY;      // this geyser is already building (the other may)
+	if (rs_gold[slot] < cost) return RS_BUY_GOLD;
+	rs_gold[slot] -= cost;
+	rs_geyser[slot][g] = next;
+	// Building a geyser pauses income, as in Direct Strike: the trade-off for the bonus.
+	rs_gas_left[slot][g] = pause;
+	rs_gas_len[slot][g] = pause;
+	RS_Buy_Log(slot, "geyser", cost, StrParam(s:"Geyser ", d:g + 1, s:" level ", d:next));
+	if (RS_Log_On()) Log(s:"RSLOG geyser slot=", d:slot, s:" g=", d:g, s:" to=", d:next, s:" levels=", d:RS_Geyser_Levels(slot),
+		s:" cost=", d:cost, s:" pause=", d:pause / 35, s:" t=", d:Timer() / 35);
+	return RS_BUY_OK;
+}
+
+// When a Bastion falls, every slot on the destroying team gets the bounty.
+function void RS_Bounty_Bastion (int team)
+{
+	for (int slot = 0; slot < RS_SLOTS; slot++)
+	{
+		if (!rs_slot_active[slot] || RS_Slot_Team(slot) != team) continue;
+		rs_gold[slot] += RS_BASTION_GOLD;
+	}
+}
+
+// ---------------------------------------------------------------- Formation grid
+
+function int RS_Unit_Allowed (int slot, int unit)
+{
+	return (rs_unit_tab[unit][RS_UT_AVAIL] >> rs_slot_cmd[slot]) & 1;
+}
+
+function int RS_Unit_Variant (int slot, int unit)
+{
+	for (int up = 0; up < RS_UNITUP_COUNT; up++)
+	{
+		if (!rs_unitup[slot][up]) continue;
+		if (rs_unitup_tab[up][RS_UU_INTO] < 0 || rs_unitup_tab[up][RS_UU_MORPH] || rs_unitup_tab[up][RS_UU_UNIT] != unit) continue;
+		return rs_unitup_tab[up][RS_UU_INTO];
+	}
+	return unit;
+}
+
+// The n-th morph (units.toml kind "morph") a placed `unit` can take, as its unit-upgrade index,
+// or -1 past the last: Pig Cop 0 = Recon Bike, 1 = Riot Tank.
+function int RS_Morph_At (int unit, int n)
+{
+	for (int up = 0; up < RS_UNITUP_COUNT; up++)
+	{
+		if (rs_unitup_tab[up][RS_UU_UNIT] != unit) continue;     // alone first: ACC evaluates both sides of ||
+		if (!rs_unitup_tab[up][RS_UU_MORPH]) continue;
+		if (n == 0) return up;
+		n--;
+	}
+	return -1;
+}
+
+// Whether `unit` is what a morph makes (the Riot Tank), so its own upgrades are offered.
+function int RS_Unit_IsMorph (int unit)
+{
+	for (int up = 0; up < RS_UNITUP_COUNT; up++)
+		if (rs_unitup_tab[up][RS_UU_MORPH] && rs_unitup_tab[up][RS_UU_INTO] == unit) return 1;
+	return 0;
+}
+
+function int RS_Unit_Limit (int slot, int unit)
+{
+	int flags = rs_unit_tab[unit][RS_UT_LIMIT], c, u, heroes = 0;
+	if (!flags) return 0;
+	for (c = 0; c < RS_CELLS; c++)
+	{
+		u = rs_form[slot][c];
+		if (u < 0) continue;
+		if (u == unit)
+		{
+			if (flags & RS_UL_UNIQUE) return RS_BUY_UNIQUE;
+		}
+		if (rs_unit_tab[u][RS_UT_LIMIT] & RS_UL_HERO) heroes++;
+	}
+	if (!(flags & RS_UL_HERO)) return 0;
+	c = rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_HEROCAP];
+	if (c > 0 && heroes >= c) return RS_BUY_HEROCAP;
+	return 0;
+}
+
+// Heroes on a slot's board (the ARMY page's "HEROES n/cap").
+function int RS_Hero_Count (int slot)
+{
+	int n = 0, c, u;
+	for (c = 0; c < RS_CELLS; c++)
+	{
+		u = rs_form[slot][c];
+		if (u < 0) continue;
+		if (rs_unit_tab[u][RS_UT_LIMIT] & RS_UL_HERO) n++;
+	}
+	return n;
+}
+
+// Whether `unit` would cost the slot half now: a hero, a commander with first_half, and the
+// slot's one discount not used yet (RS_Buy uses it up; a sale does not bring it back).
+function int RS_Hero_Half (int slot, int unit)
+{
+	if (!(rs_unit_tab[unit][RS_UT_LIMIT] & RS_UL_HERO)) return 0;     // alone first: nearly every unit stops here
+	if (rs_hero_used[slot]) return 0;
+	return rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_FIRSTHALF];
+}
+
+// Price of placing (and 75% of it back for selling) a unit: its variant's once upgraded; half
+// for a commander's first hero (RS_Hero_Half).
+function int RS_Unit_Price (int slot, int unit)
+{
+	int price = rs_unit_tab[RS_Unit_Variant(slot, unit)][RS_UT_COST];
+	if (RS_Hero_Half(slot, unit)) return price / 2;
+	return price;
+}
+
+// On the ARMY list and buyable: the commander's units, minus variants (those come as upgrades).
+function int RS_Unit_Buyable (int slot, int unit)
+{
+	if (rs_unit_tab[unit][RS_UT_BASE] >= 0) return 0;
+	return RS_Unit_Allowed(slot, unit);
+}
+
+// Cells a unit occupies from its anchor: 1 = the cell; 2 = the cell and the one behind it;
+// 4 = a 2x2 block (anchor, right, behind, behind-right). Returns the n-th cell or -1.
+function int RS_Grid_Cell (int unit, int anchor, int n)
+{
+	int col = anchor % RS_GRID_COLS;
+	int row = anchor / RS_GRID_COLS;
+	int cells = rs_unit_tab[unit][RS_UT_CELLS];
+	if (n >= cells) return -1;
+	if (cells == 2) { col += 0; row += n; }
+	else if (cells == 4) { col += n % 2; row += n / 2; }
+	if (col >= RS_GRID_COLS || row >= RS_GRID_ROWS) return -2;
+	return row * RS_GRID_COLS + col;
+}
+
+function int RS_Grid_Fits (int slot, int unit, int anchor)
+{
+	for (int n = 0; n < rs_unit_tab[unit][RS_UT_CELLS]; n++)
+	{
+		int cell = RS_Grid_Cell(unit, anchor, n);
+		if (cell < 0) return 0;
+		if (rs_form[slot][cell] != RS_CELL_EMPTY) return 0;
+	}
+	return 1;
+}
+
+function int RS_Grid_Anchor (int slot, int cell)
+{
+	int v = rs_form[slot][cell];
+	if (v == RS_CELL_EMPTY) return -1;
+	if (v <= RS_COVERED_BASE) return RS_COVERED_BASE - v;
+	return cell;
+}
+
+// Lift a placed unit off the grid. `anchor` is its anchor cell. Returns the gold paid for it.
+function int RS_Grid_Clear (int slot, int anchor)
+{
+	int unit, n, cell;
+	if (anchor < 0) return 0;
+	unit = rs_form[slot][anchor];
+	if (unit < 0) return 0;
+	for (n = 0; n < rs_unit_tab[unit][RS_UT_CELLS]; n++)
+	{
+		cell = RS_Grid_Cell(unit, anchor, n);
+		if (cell >= 0) rs_form[slot][cell] = RS_CELL_EMPTY;
+	}
+	return rs_form_paid[slot][anchor];
+}
+
+// Stamp a unit onto the grid, remembering what it cost. The caller has already checked that it fits.
+function void RS_Grid_Put (int slot, int unit, int anchor, int paid, int fresh)
+{
+	int n, cell;
+	rs_form_paid[slot][anchor] = paid;
+	rs_form_fresh[slot][anchor] = fresh;
+	for (n = 0; n < rs_unit_tab[unit][RS_UT_CELLS]; n++)
+	{
+		cell = RS_Grid_Cell(unit, anchor, n);
+		if (cell < 0) continue;
+		if (n == 0) rs_form[slot][cell] = unit;
+		else rs_form[slot][cell] = RS_COVERED_BASE - anchor;
+	}
+}
+
+// Move the unit at `from` onto `to`. An occupied destination swaps the two units.
+// Returns 1 if `from` no longer holds the same unit.
+function int RS_Grid_Move (int slot, int from, int to)
+{
+	int unit, dest, other, paid, paid_other, fresh, fresh_other;
+	if (from < 0 || to < 0 || from >= RS_CELLS || to >= RS_CELLS) return 0;
+	unit = rs_form[slot][from];
+	if (unit < 0) return 0;
+	dest = RS_Grid_Anchor(slot, to);
+	if (dest == from) return 0;
+	fresh = rs_form_fresh[slot][from];
+	paid = RS_Grid_Clear(slot, from);
+	if (dest >= 0)
+	{
+		other = rs_form[slot][dest];
+		fresh_other = rs_form_fresh[slot][dest];
+		paid_other = RS_Grid_Clear(slot, dest);
+		if (RS_Grid_Fits(slot, unit, dest) && RS_Grid_Fits(slot, other, from))
+		{
+			RS_Grid_Put(slot, unit, dest, paid, fresh);
+			RS_Grid_Put(slot, other, from, paid_other, fresh_other);
+			return 1;
+		}
+		RS_Grid_Put(slot, other, dest, paid_other, fresh_other);
+		RS_Grid_Put(slot, unit, from, paid, fresh);
+		return 0;
+	}
+	if (RS_Grid_Fits(slot, unit, to))
+	{
+		RS_Grid_Put(slot, unit, to, paid, fresh);
+		return 1;
+	}
+	RS_Grid_Put(slot, unit, from, paid, fresh);
+	return 0;
+}
+
+// One RSLOG line per purchase or sale, by AI or player (tools/match-report.py: what each side
+// bought before each wave). `wave` is the wave the purchase goes into: the next one during the
+// countdown, the one spawning now while the AI shops in the spawn tic (rs_wave_eta is 0 there,
+// after RS_Main counted rs_wave_now up). The name comes last because names hold spaces. kind: unit, sell, upgrade, unitup, research, tier, geyser.
+function void RS_Buy_Log (int slot, str kind, int cost, str name)
+{
+	if (RS_Log_On()) Log(s:"RSLOG buy wave=", d:rs_wave_now + (rs_wave_eta > 0), s:" slot=", d:slot, s:" kind=", s:kind, s:" cost=", d:cost,
+		s:" gold=", d:rs_gold[slot], s:" name=", s:name);
+}
+
+// Buy a unit into the formation at an anchor cell. Units are bought once and spawn every wave.
+function int RS_Buy (int slot, int unit, int anchor)
+{
+	if (!RS_Unit_Buyable(slot, unit)) return RS_BUY_LOCKED;
+	if (rs_unit_tab[unit][RS_UT_TIER] > rs_tier[slot]) return RS_BUY_TIERLOCK;
+	int limit = RS_Unit_Limit(slot, unit);
+	if (limit) return limit;
+	if (!RS_Grid_Fits(slot, unit, anchor)) return RS_BUY_SPACE;
+	if (rs_gold[slot] < RS_Unit_Price(slot, unit)) return RS_BUY_GOLD;
+	if (RS_DEBUG && RS_Log_On()) Log(s:"RSLOG dbg-buy slot=", d:slot, s:" unit=", s:rs_unit_name[unit], s:" cell=", d:anchor);
+	int price = RS_Unit_Price(slot, unit);
+	if (RS_Hero_Half(slot, unit)) rs_hero_used[slot] = 1;
+	rs_gold[slot] -= price;
+	RS_Grid_Put(slot, unit, anchor, price, 1);
+	RS_Buy_Log(slot, "unit", price, rs_unit_name[RS_Unit_Variant(slot, unit)]);
+	return RS_BUY_OK;
+}
+
+function int RS_Morph (int slot, int anchor, int up)
+{
+	int base, into, cost, paid, fresh, gold;
+	if (anchor < 0 || anchor >= RS_CELLS || up < 0 || up >= RS_UNITUP_COUNT) return RS_BUY_LOCKED;
+	base = rs_form[slot][anchor];
+	if (base < 0 || !rs_unitup_tab[up][RS_UU_MORPH] || rs_unitup_tab[up][RS_UU_UNIT] != base) return RS_BUY_LOCKED;
+	into = rs_unitup_tab[up][RS_UU_INTO];
+	if (!RS_Unit_Allowed(slot, into)) return RS_BUY_LOCKED;
+	if (rs_tier[slot] < rs_unit_tab[into][RS_UT_TIER]) return RS_BUY_NEEDTIER;
+	cost = rs_unitup_tab[up][RS_UU_COST];
+	if (rs_gold[slot] < cost) return RS_BUY_GOLD;
+	fresh = rs_form_fresh[slot][anchor];
+	paid = RS_Grid_Clear(slot, anchor);
+	if (!RS_Grid_Fits(slot, into, anchor))
+	{
+		RS_Grid_Put(slot, base, anchor, paid, fresh);
+		return RS_BUY_SPACE;
+	}
+	gold = rs_gold[slot];
+	rs_gold[slot] -= cost;
+	RS_Grid_Put(slot, into, anchor, paid + cost, fresh);
+	if (RS_Log_On()) Log(s:"RSLOG morph slot=", d:slot, s:" cell=", d:anchor, s:" ", s:rs_unit_name[base], s:" -> ", s:rs_unit_name[into],
+		s:" cost=", d:cost, s:" gold ", d:gold, s:" -> ", d:rs_gold[slot], s:" paid=", d:paid + cost, s:" t=", d:Timer() / 35);
+	return RS_BUY_OK;
+}
+
+function int RS_Sell_Refund (int slot, int anchor)
+{
+	if (rs_form_fresh[slot][anchor]) return rs_form_paid[slot][anchor];
+	return rs_form_paid[slot][anchor] * RS_SELL_PCT / 100;
+}
+
+// Sell the unit covering a cell for its refund (RS_Sell_Refund). Returns 1 if sold.
+function int RS_Sell (int slot, int cell)
+{
+	int anchor = RS_Grid_Anchor(slot, cell);
+	if (anchor < 0) return 0;
+	int refund = RS_Sell_Refund(slot, anchor), unit = rs_form[slot][anchor];
+	rs_gold[slot] += refund;
+	RS_Grid_Clear(slot, anchor);
+	RS_Buy_Log(slot, "sell", -refund, rs_unit_name[RS_Unit_Variant(slot, unit)]);
+	return 1;
+}
+
+// ---------------------------------------------------------------- Spawning
+
+function str RS_Unit_Class (int team, int unit)
+{
+	if (team == RS_TEAM_RED) return rs_unit_class_red[unit];
+	return rs_unit_class_blue[unit];
+}
+
+// Give a freshly spawned unit its owner's upgrades and researched ability. Weapons follow
+// the unit's category (melee / ranged / air); armor is Air Armor for flyers, else Ground Armor.
+// A speed upgrade (RS_UU_SPEED %) on one unit: its Speed scales, so every chase call
+// (rush, charge, fight) moves it that much further.
+int rs_speed_logs;                         // speed upgrades applied so far (log cap)
+function void RS_UnitUp_ApplySpeed (int tid, int up)
+{
+	if (rs_unitup_tab[up][RS_UU_SPEED] <= 0) return;
+	int before = GetActorProperty(tid, APROP_Speed);
+	SetActorProperty(tid, APROP_Speed, before * rs_unitup_tab[up][RS_UU_SPEED] / 100);
+	// The first few per match, for test runs.
+	if (rs_speed_logs < 4 && RS_Log_On())
+		Log(s:"RSLOG speed-up ", s:rs_unitup_name[up], s:" tid=", d:tid, s:" speed ", d:before >> 16, s:" -> ", d:GetActorProperty(tid, APROP_Speed) >> 16);
+	rs_speed_logs++;
+}
+
+// Chex units: the ones on a Chex commander's roster (ACS has room for no more map arrays).
+function int RS_Unit_Chex (int unit)
+{
+	return (rs_unit_tab[unit][RS_UT_AVAIL] & ((1 << RS_CMD_SNOTFOLUS) | (1 << RS_CMD_FLEMBRANE))) != 0;
+}
+
+function str RS_Up_Item (int kind, int lvl)
+{
+	if (kind == RS_UP_FRENZY) return "RS_UpFrenzy";
+	if (kind == RS_UP_CARAPACE) return StrParam(s:"RS_UpCar", d:lvl);
+	if (kind == RS_UP_GARMOR || kind == RS_UP_AARMOR) return StrParam(s:"RS_UpArm", d:lvl);
+	return StrParam(s:"RS_UpDmg", d:lvl);
+}
+
+function int RS_Up_Covers (int kind, int cat)
+{
+	if (kind == RS_UP_GARMOR) return cat != RS_CAT_AIR;
+	if (kind == RS_UP_AARMOR) return cat == RS_CAT_AIR;
+	if (kind == RS_UP_CARAPACE || kind == RS_UP_FRENZY) return cat == RS_UP_MELEE;
+	return cat == kind;
+}
+
+function int RS_Up_Levels (int kind)
+{
+	if (kind == RS_UP_FRENZY) return 1;
+	return RS_UP_MAX;
+}
+
+// Melee Frenzy's movement bonus: the unit's Speed x RS_FRENZY_SPEED_PCT. Speed is what every
+// A_Chase step uses (rush, march, charge), so it holds while the unit travels with no target.
+function void RS_Frenzy_Speed (int tid)
+{
+	SetActorProperty(tid, APROP_Speed, GetActorProperty(tid, APROP_Speed) * RS_FRENZY_SPEED_PCT / 100);
+}
+
+function void RS_Unit_ApplyResearch (int slot, int unit, int tid)
+{
+	int cat = rs_unit_tab[unit][RS_UT_CAT];
+	int ability = rs_unit_tab[unit][RS_UT_ABILITY];
+	for (int k = 0; k < RS_UPGRADES; k++)
+	{
+		if (rs_up[slot][k] > 0 && RS_Up_Covers(k, cat))
+		{
+			GiveActorInventory(tid, RS_Up_Item(k, rs_up[slot][k]), 1);
+			if (k == RS_UP_FRENZY) RS_Frenzy_Speed(tid);
+		}
+	}
+	if (ability >= 0)
+	{
+		if (rs_research[slot][ability]) GiveActorInventory(tid, rs_ability_token[ability], 1);
+	}
+	// Slime creep (rs_creep.acs): the team token lets this team's creep speed the unit up.
+	if (RS_Unit_Chex(unit))
+	{
+		GiveActorInventory(tid, StrParam(s:"RS_Chex_", s:rs_team_name[RS_Slot_Team(slot)]), 1);
+		ACS_NamedExecuteAlways("RS_Creep_UnitSpawned", 0, tid, slot);
+	}
+	for (int up = 0; up < RS_UNITUP_COUNT; up++)
+	{
+		if (!rs_unitup_covers[up * RS_UNIT_COUNT + unit]) continue;
+		if (!rs_unitup[slot][up]) continue;
+		GiveActorInventory(tid, rs_unitup_token[up], 1);
+		RS_UnitUp_ApplySpeed(tid, up);
+	}
+}
+
+// Spawn one bought unit at its grid position behind the slot's gate and put it on the lane.
+// A column's lane goal (spawned by RS_Lane_Init in riftstrike.acs).
+function int RS_Lane_Goal (int team, int col)
+{
+	return RS_LANE_GOAL_TID + team * RS_LANE_TEAM_SPAN + col;
+}
+
+// A unit force-spawned on a blocked cell (RS_Unit_Spawn) goes to the nearest free spot around it.
+// Overlapping a solid actor, a monster's step is allowed only if it takes it further from that
+// actor (Zandronum 3.2.1 p_enemy.cpp:527 P_Move sets FromPMove, p_map.cpp:951-969 PIT_CheckThing
+// "unblocking"), so a unit inside the CORE or a Spider Mastermind could not walk on toward its
+// goal and stood there. The spots lie on a grid of the unit's radius (RS_SPAWN_STEP_MIN at least),
+// in growing half-square rings ahead of the cell: each ring's front edge first, from the cell's
+// own line outward, then its two sides back to the cell's row. Only spots in the base are tried:
+// not behind the cell (the gate's back wall is there), not near the lane's sides
+// (RS_SPAWN_HALF_WIDTH from the gate's line; the lane is 2560 wide, and units moved into the side
+// courts stood there) and not past RS_SPAWN_DEPTH from the gate (the Bastion stands 1100 ahead:
+// Spider Masterminds moved among RSRIFT6's mid-lane pillars stood there too). SetActorPosition
+// moves the unit only where nothing blocks it, actors, walls or floor height (p_things.cpp:164
+// P_MoveThing: the same P_TestMobjLocation as a normal Spawn) and sends nothing when it refuses. Returns how far it
+// moved, 0 if every spot was taken (it stays on its cell, as before). A tic's searches share
+// RS_SPAWN_TRIES_TIC tries, so two whole waves landing on a full base stay far below the engine's
+// runaway limit (a try is about 30 ACS instructions; 2,000,000 per script instance).
+#define RS_SPAWN_RINGS      12
+#define RS_SPAWN_STEP_MIN   32
+#define RS_SPAWN_TRIES_TIC  20000
+int rs_spawn_tries[2];             // [0] the tic of [1], the tries spent in it
+#define RS_SPAWN_HALF_WIDTH 960    // a Spider Mastermind's body still ends 192 short of the lane's side
+#define RS_SPAWN_DEPTH      1024   // the furthest spot ahead of the gate
+function int RS_Spawn_Clear (int tid, int team, int x, int y, int z, int gate)
+{
+	int ahead = RS_Abs((x - GetActorX(gate)) >> 16), aside = (y - GetActorY(gate)) >> 16;
+	int s = RS_Max(RS_SPAWN_STEP_MIN, GetActorProperty(tid, APROP_Radius) >> 16);
+	int dir = RS_Team_Dir(team), k, m, fx, fy;
+	for (k = 1; k <= RS_SPAWN_RINGS; k++)
+	{
+		// m = 0 .. 2k: the front edge (k ahead), aside 0, +1, -1, +2, -2 .. +-k;
+		// m = 2k+1 .. 4k: the sides (k aside), k-1 ahead down to 0, each side in turn.
+		for (m = 0; m <= 4 * k; m++)
+		{
+			if (m <= 2 * k) { fx = k; fy = (m + 1) / 2 * (1 - 2 * ((m + 1) % 2)); }
+			else { fx = k - 1 - (m - 2 * k - 1) / 2; fy = k * (1 - 2 * ((m - 2 * k - 1) % 2)); }
+			if (RS_Abs(aside + fy * s) > RS_SPAWN_HALF_WIDTH || ahead + fx * s > RS_SPAWN_DEPTH) continue;
+			if (rs_spawn_tries[0] != Timer()) { rs_spawn_tries[0] = Timer(); rs_spawn_tries[1] = 0; }
+			if (++rs_spawn_tries[1] > RS_SPAWN_TRIES_TIC) return 0;
+			if (SetActorPosition(tid, x + fx * s * dir * 1.0, y + fy * s * 1.0, z, 0))
+				return VectorLength(fx * s * 1.0, fy * s * 1.0) >> 16;
+		}
+	}
+	return 0;
+}
+
+// Test diagnostic (rs_spawn_watch = seconds, RS_Unit_Spawn starts one per unit): a unit still
+// alive after that long that neither moved RS_STUCK_MOVE from where it spawned nor attacked
+// (RS_Shot: build with RS_TRACE_SHOTS=1, else every standing unit counts) is logged stuck, with
+// its distance from its own CORE.
+#define RS_STUCK_MOVE 64
+script "RS_Spawn_Watch" (int tid, int x, int y)
+{
+	int unit = rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT];
+	Delay(GetCVar("rs_spawn_watch") * 35);
+	if (!(ClassifyActor(tid) & ACTOR_ALIVE)) terminate;
+	int d = VectorLength(GetActorX(tid) - x * 1.0, GetActorY(tid) - y * 1.0) >> 16;
+	if (d >= RS_STUCK_MOVE || CheckActorInventory(tid, "RS_Shot")) terminate;
+	int cit = RS_Tid_Cit(RS_Slot_Team(RS_Tid_Slot(tid)));
+	Log(s:"RSLOG spawn-stuck tid=", d:tid, s:" unit=", s:rs_unit_name[unit], s:" x=", d:x, s:" y=", d:y, s:" moved=", d:d,
+		s:" core=", d:VectorLength(GetActorX(cit) - x * 1.0, GetActorY(cit) - y * 1.0) >> 16,
+		s:" fight=", d:CheckActorInventory(tid, "RS_InFight"));
+}
+
+function void RS_Unit_Spawn (int slot, int unit, int anchor, int goal)
+{
+	if (rs_core_dying) return;
+	int team = RS_Slot_Team(slot);
+	int gate = RS_Slot_Gate(slot);
+	int col  = anchor % RS_GRID_COLS;
+	int row  = anchor / RS_GRID_COLS;
+	int dx   = RS_ROW_SPACING * (RS_GRID_ROWS - 1 - row);
+	int dy   = RS_COL_SPACING * (2 * col - (RS_GRID_COLS - 1)) / 2;
+	int wing = 2 * col - (RS_GRID_COLS - 1);                     // -13 .. 13 half-columns from the centre
+	int z    = GetActorZ(gate);
+	if (rs_unit_tab[unit][RS_UT_CELLS] == 2) dx -= RS_ROW_SPACING / 2;
+	if (rs_unit_tab[unit][RS_UT_CELLS] == 4) { dx -= RS_ROW_SPACING / 2; dy += RS_COL_SPACING / 2; }
+	dx += RS_CRESCENT * wing * wing / ((RS_GRID_COLS - 1) * (RS_GRID_COLS - 1));
+	if (rs_unit_tab[unit][RS_UT_CAT] == RS_CAT_AIR) z += (RS_AIR_CRUISE + (col % 3) * RS_AIR_STAGGER) * 1.0;
+	if (goal == RS_GOAL_LANE) goal = RS_Lane_Goal(team, col);
+	int x = GetActorX(gate) + dx * RS_Team_Dir(team) * 1.0;
+	int y = GetActorY(gate) + dy * 1.0;
+	int tid = rs_slot_tid_next[slot];
+
+	// The Final Battle (rs_final.acs) puts the formation mid-lane instead: its front row
+	// RS_FINAL_GAP short of the midline, each further formation of the team one formation
+	// depth behind. A spot the map blocks (a wall, the Bastion) falls back to the gate.
+	int placed = 0;
+	if (rs_final[RS_FB_SPAWN])
+		placed = Spawn(RS_Unit_Class(team, unit),
+			(dx - RS_ROW_SPACING * (RS_GRID_ROWS - 1) - RS_FINAL_GAP - rs_final[RS_FB_RANK] * RS_FINAL_RANK) * RS_Team_Dir(team) * 1.0,
+			y, z, tid, RS_Team_Face(team));
+	if (rs_final[RS_FB_SPAWN] && !placed && RS_Log_On())
+		Log(s:"RSLOG final-battle at-gate slot=", d:slot, s:" unit=", s:rs_unit_name[unit], s:" cell=", d:anchor,
+			s:" x=", d:dx - RS_ROW_SPACING * (RS_GRID_ROWS - 1) - RS_FINAL_GAP - rs_final[RS_FB_RANK] * RS_FINAL_RANK);
+	// Gates sit behind the base, so nothing hostile can stand on them. But a cell can still be
+	// taken: the CORE stands inside the grid (300 in front of the gate, the centre columns' front
+	// rows), a big unit's body is wider than its cells, and a team pushed back has its own army
+	// on the pad. A unit forced onto any of those overlaps it and can only step away from it
+	// (RS_Spawn_Clear), so it stood stuck. The cell is tried as a normal spawn first; a blocked
+	// cell still gets its unit (SpawnForced: a wave is never dropped), moved to the nearest free spot.
+	// (ACC's && evaluates both sides: a placed unit must not reach the SpawnForced call.)
+	if (!placed) placed = Spawn(RS_Unit_Class(team, unit), x, y, z, tid, RS_Team_Face(team));
+	if (!placed)
+	{
+		placed = SpawnForced(RS_Unit_Class(team, unit), x, y, z, tid, RS_Team_Face(team));
+		if (placed && RS_Log_On())
+			Log(s:"RSLOG spawn-blocked slot=", d:slot, s:" unit=", s:rs_unit_name[unit], s:" cell=", d:anchor,
+				s:" core=", d:VectorLength(x - GetActorX(RS_Tid_Cit(team)), y - GetActorY(RS_Tid_Cit(team))) >> 16,
+				s:" moved=", d:RS_Spawn_Clear(tid, team, x, y, z, gate));
+		else if (placed) RS_Spawn_Clear(tid, team, x, y, z, gate);
+	}
+	if (!placed)
+	{
+		if (RS_Log_On()) Log(s:"RSLOG unit-spawn-failed slot=", d:slot, s:" unit=", s:rs_unit_name[unit]);
+		return;
+	}
+	Thing_SetGoal(tid, goal, 0, 0);
+	rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_GOAL] = goal;
+	rs_slot_goal[slot] = goal;
+	rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_CD] = 0;
+	Thing_SetTranslation(tid, RS_Tint_Trans(slot, rs_unit_tab[unit][RS_UT_TINT]));
+	rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT] = unit;
+	RS_Bar_Reset(tid);                    // the TID's last unit may have had a bar (rs_bar.acs)
+	RS_Unit_ApplyResearch(slot, unit, tid);
+	if (GetCVar("rs_spawn_watch") > 0) ACS_NamedExecuteAlways("RS_Spawn_Watch", 0, tid, GetActorX(tid) >> 16, GetActorY(tid) >> 16);
+	rs_slot_tid_next[slot]++;
+	if (rs_slot_tid_next[slot] >= RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN)
+		rs_slot_tid_next[slot] = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN;
+}
+
+// One cell of a slot's formation (riftstrike.acs RS_Main spawns both teams' waves cell by
+// cell, see there); quad = this wave's Quad Surge (RS_Quake_Surge). 1 if the cell held a unit.
+function int RS_Formation_Cell (int slot, int c, int quad, int goal)
+{
+	if (rs_form[slot][c] < 0) return 0;
+	int tid = rs_slot_tid_next[slot];
+	rs_form_fresh[slot][c] = 0;   // it has fought now: selling refunds RS_SELL_PCT
+	RS_Unit_Spawn(slot, RS_Unit_Variant(slot, rs_form[slot][c]), c, goal);
+	if (quad && c < RS_GRID_COLS) RS_Quake_Quad(tid);   // row 0 is the front row
+	return 1;
+}
+
+// The popup frame showing gold value v (generated rs_popup_value: every unit's bounty at the
+// economy's % and at each commander's own bounty_pct); 0 if v has none.
+function int RS_Popup_Frame (int v)
+{
+	for (int i = 0; i < RS_POPUP_COUNT; i++)
+		if (rs_popup_value[i] == v) return i;
+	return 0;
+}
+
+function void RS_Gold_Popup (int x, int y, int z, int frame)
+{
+	int tid = UniqueTID();
+	if (!Spawn("RS_GoldPop", x, y, z, tid, 0)) return;
+	SetActorState(tid, StrParam(s:"V", d:frame));
+	Thing_ChangeTID(tid, 0);
+}
+
+function void RS_Gold_Popup_For (int slot, int x, int y, int z, int frame)
+{
+	int pn = rs_slot_player[slot];
+	if (RS_Log_On()) Log(s:"RSLOG bounty slot=", d:slot, s:" player=", d:pn, s:" frame=", d:frame);
+	if (pn < 0 || pn >= RS_MAX_PLAYERS) return;   // RS_AI
+	NamedExecuteClientScript("RS_Gold_Pop_Local", pn, frame * RS_MAX_PLAYERS + pn, x, y, z);
+}
+
+// who = frame * RS_MAX_PLAYERS + player. A client's map variables are not the server's, so
+// everything it needs comes in the arguments.
+script "RS_Gold_Pop_Local" (int who, int x, int y, int z) CLIENTSIDE
+{
+	if (ConsolePlayerNumber() != who % RS_MAX_PLAYERS) terminate;
+	RS_Gold_Popup(x, y, z, who / RS_MAX_PLAYERS);
+	if (RS_Log_On()) Log(s:"RSLOG popup-local player=", d:who % RS_MAX_PLAYERS, s:" frame=", d:who / RS_MAX_PLAYERS,
+		s:" live=", d:ThingCountName("RS_GoldPop", 0));
+}
+
+// ---------------------------------------------------------------- Corpses and resurrection
+
+#define RS_VILE_RANGE       256          // an Arch-vile raises corpses this close
+#define RS_VILE_MASS_RANGE  384          // with Mass Resurrection: every corpse this close, at once
+#define RS_VILE_COOLDOWN    8            // seconds between raises per Arch-vile
+
+// A corpse is removed after rs_corpse_time seconds (unless raised in the meantime), so
+// bodies don't pile up for the rest of the match.
+script "RS_Corpse_Timer" (int tid)
+{
+	Delay(RS_Max(1, GetCVar("rs_corpse_time")) * 35);
+	if (ClassifyActor(tid) & ACTOR_DEAD) Thing_Remove(tid);
+}
+
+script "RS_Corpse_Hit" (int what)
+{
+	if (!SetActivator(0, AAPTR_TRACER)) terminate;
+	if (!(ClassifyActor(0) & ACTOR_DEAD)) terminate;
+	int tid = ActivatorTID();
+	if (what) SetActorState(0, "CorpseGib");
+	if (!RS_Log_On() || RS_Tid_Slot(tid) == RS_NO_SLOT) terminate;
+	str unit = rs_unit_name[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]];
+	if (!what) Log(s:"RSLOG corpse-down tid=", d:tid, s:" unit=", s:unit);
+	else Log(s:"RSLOG corpse-gib tid=", d:tid, s:" unit=", s:unit, s:" explosive=", d:what - 1);
+}
+
+// Arch-viles resurrect their own team's corpses (their own player's and allied players'),
+// never the enemy's: the engine's A_VileChase is replaced by A_Chase in the generated actor
+// (it would raise any corpse), and raising happens here, where ownership is known from the
+// TID range. A team's slots, and so its unit TIDs, are contiguous. A raised unit rejoins its
+// own slot's lane goal. Called once a second. With Mass Resurrection researched (the
+// RS_Upg_MassResurrection token, tools/units.toml) a raise brings back every allied corpse
+// within RS_VILE_MASS_RANGE at once, under one cooldown.
+function void RS_Vile_Tick (void)
+{
+	int slot, vile, corpse, lo, hi, team_lo, team_hi, goal, vx, vy, dx, dy, mass, raised, reach;
+	for (slot = 0; slot < RS_SLOTS; slot++)
+	{
+		if (!rs_slot_active[slot]) continue;
+		lo = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN;
+		hi = lo + RS_TID_SLOT_SPAN;
+		team_lo = RS_TID_UNIT_BASE + RS_Slot_Team(slot) * RS_SLOTS_PER_TEAM * RS_TID_SLOT_SPAN;
+		team_hi = team_lo + RS_SLOTS_PER_TEAM * RS_TID_SLOT_SPAN;
+		for (vile = lo; vile < hi; vile++)
+		{
+			if (rs_tid_tab[vile - RS_TID_UNIT_BASE][RS_TD_UNIT] != RS_U_ARCHVILE) continue;
+			if (!(ClassifyActor(vile) & ACTOR_ALIVE)) continue;
+			if (rs_tid_tab[vile - RS_TID_UNIT_BASE][RS_TD_CD] > 0) { rs_tid_tab[vile - RS_TID_UNIT_BASE][RS_TD_CD]--; continue; }
+			vx = GetActorX(vile) >> 16;
+			vy = GetActorY(vile) >> 16;
+			mass = CheckActorInventory(vile, "RS_Upg_MassResurrection");
+			raised = 0;
+			reach = RS_VILE_RANGE;
+			if (mass) reach = RS_VILE_MASS_RANGE;
+			for (corpse = team_lo; corpse < team_hi; corpse++)
+			{
+				if (!(ClassifyActor(corpse) & ACTOR_DEAD)) continue;
+				dx = (GetActorX(corpse) >> 16) - vx;
+				dy = (GetActorY(corpse) >> 16) - vy;
+				if (dx * dx + dy * dy > reach * reach) continue;
+				if (!Thing_Raise(corpse)) continue;
+				goal = rs_slot_goal[(corpse - RS_TID_UNIT_BASE) / RS_TID_SLOT_SPAN];
+				Thing_SetGoal(corpse, goal, 0, 0);
+				rs_tid_tab[corpse - RS_TID_UNIT_BASE][RS_TD_GOAL] = goal;
+				raised++;
+				if (!mass) break;
+			}
+			if (!raised) continue;
+			SetActorState(vile, "Heal");
+			rs_tid_tab[vile - RS_TID_UNIT_BASE][RS_TD_CD] = RS_VILE_COOLDOWN;
+			if (RS_Log_On()) Log(s:"RSLOG vile-raise tid=", d:vile, s:" raised=", d:raised, s:" mass=", d:mass);
+		}
+	}
+}
+
+int rs_shot_tints;                        // projectiles tinted so far (RS_Shot_Tint)
+script "RS_Shot_Tint" (void)
+{
+	int me = UniqueTID();
+	Thing_ChangeTID(0, me);
+	if (SetActivatorToTarget(0))
+	{
+		int shooter = ActivatorTID();
+		int slot = RS_Tid_Slot(shooter);
+		if (slot != RS_NO_SLOT)
+		{
+			int trans = RS_Tint_Trans(slot, rs_unit_tab[rs_tid_tab[shooter - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_TINT]);
+			Thing_SetTranslation(me, trans);
+			// The first few per match, for test runs: which shooter, owner and translation.
+			if (rs_shot_tints < 4 && RS_Log_On())
+				Log(s:"RSLOG shot-tint shooter=", d:shooter, s:" unit=", s:rs_unit_name[rs_tid_tab[shooter - RS_TID_UNIT_BASE][RS_TD_UNIT]],
+					s:" slot=", d:slot, s:" translation=", d:trans);
+			rs_shot_tints++;
+		}
+	}
+	Thing_ChangeTID(me, 0);
+}
+
+script "RS_Ground_Goal" (int enable)
+{
+	int tid = ActivatorTID();
+	if (tid < RS_TID_UNIT_BASE || tid >= RS_TID_UNIT_BASE + RS_SLOTS * RS_TID_SLOT_SPAN) terminate;
+	int goal = rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_GOAL];
+	if (goal) Thing_SetGoal(tid, goal, 0, enable);
+}
+
+script "RS_Blink_Home" (void)
+{
+	int slot = RS_Tid_Slot(ActivatorTID());
+	if (slot == RS_NO_SLOT) terminate;
+	int gate = RS_Slot_Gate(slot);
+	if (ThingCount(T_NONE, gate) == 0) terminate;
+	SetActorAngle(0, VectorAngle(GetActorX(gate) - GetActorX(0), GetActorY(gate) - GetActorY(0)));
+}
+
+script "RS_Unit_Died" (void)
+{
+	int dead_tid = ActivatorTID();
+	int dead_slot = RS_Tid_Slot(dead_tid);
+	if (dead_slot == RS_NO_SLOT) terminate;
+	ACS_NamedExecuteAlways("RS_Corpse_Timer", 0, dead_tid);
+	int unit = rs_tid_tab[dead_tid - RS_TID_UNIT_BASE][RS_TD_UNIT];
+	int x = GetActorX(0), y = GetActorY(0), z = GetActorZ(0) + GetActorProperty(0, APROP_Height);
+	// Heavies are few and their deaths run custom code (rises, splits): log them for test runs.
+	if (rs_unit_tab[unit][RS_UT_TIER] >= 3 && RS_Log_On()) Log(s:"RSLOG died slot=", d:dead_slot, s:" unit=", s:rs_unit_name[unit]);
+	// A unit its own side sacrificed (rs_maul.acs RS_Maul_Sacrifice) pays nobody.
+	if (CheckInventory("RS_Sacrificed"))
+	{
+		if (RS_Log_On()) Log(s:"RSLOG sacrificed-died tid=", d:dead_tid, s:" unit=", s:rs_unit_name[unit], s:" bounty=0");
+		terminate;
+	}
+	RS_Maul_Absorb(dead_slot, x, y);   // Soul Absorption: an enemy Highlord near this death heals
+	if (!SetActivatorToTarget(0)) terminate;
+	int killer_slot = RS_Tid_Slot(ActivatorTID());
+	if (killer_slot == RS_NO_SLOT) terminate;
+	if (RS_Slot_Team(killer_slot) == RS_Slot_Team(dead_slot)) terminate;
+	int bounty = rs_unit_tab[unit][RS_UT_BOUNTY];
+	if (!bounty) terminate;   // units.toml bounty = false (summons)
+	// A commander's own bounty % (units.toml bounty_pct: Macil's Scavengers, 15).
+	int pct = rs_cmd_tab[rs_slot_cmd[killer_slot]][RS_CT_BOUNTY];
+	if (pct) bounty = (rs_unit_tab[unit][RS_UT_COST] * pct + 99) / 100;
+	rs_gold[killer_slot] += bounty;
+	RS_Gold_Popup_For(killer_slot, x, y, z, RS_Popup_Frame(bounty));
+}

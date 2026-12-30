@@ -1,0 +1,113 @@
+// Manage team-owned terrain effects, spreading fields and transient trails.
+
+#define RS_TUMOR_CAP          8           // live tumors per owner slot
+#define RS_TUMOR_TID          8000        // + slot * 10 + n
+#define RS_TUMOR_COVER        200.0       // a spot this close to own creep counts as on creep
+#define RS_TUMOR_BEHIND       48.0        // planted behind the Queen, so she does not stand in it
+#define RS_TUMOR_SPREAD       256.0       // a tumor's one child, this far up the lane
+#define RS_TUMOR_SPREAD_TICS  (15 * 35)
+#define RS_QUEEN_COOLDOWN     (20 * 35)
+#define RS_OOZE_BEHIND        24.0        // an ooze patch lies this far behind the unit that lays it
+#define RS_CREEP_POISON_DMG   2
+
+function int RS_Creep_Near (int tid, int x, int y, int reach)
+{
+	if (!(ClassifyActor(tid) & ACTOR_ALIVE)) return 0;
+	return VectorLength(GetActorX(tid) - x, GetActorY(tid) - y) < reach;
+}
+
+// Whether (x, y) is already on this team's creep: any own tumor nearby.
+function int RS_Creep_Covered (int team, int x, int y)
+{
+	int s, n;
+	for (s = team * RS_SLOTS_PER_TEAM; s < (team + 1) * RS_SLOTS_PER_TEAM; s++)
+		for (n = 0; n < RS_TUMOR_CAP; n++)
+			if (RS_Creep_Near(RS_TUMOR_TID + s * 10 + n, x, y, RS_TUMOR_COVER)) return 1;
+	return 0;
+}
+
+// Plant one tumor for an owner slot at (x, y). 0 when the owner is at the cap or the spot is blocked.
+function int RS_Tumor_Plant (int slot, int x, int y, int z)
+{
+	int n, tid = 0, team = RS_Slot_Team(slot);
+	for (n = 0; n < RS_TUMOR_CAP; n++)
+	{
+		if (!(ClassifyActor(RS_TUMOR_TID + slot * 10 + n) & ACTOR_ALIVE)) { tid = RS_TUMOR_TID + slot * 10 + n; break; }
+	}
+	if (!tid) return 0;
+	if (!Spawn(StrParam(s:"RS_SlimeTumor_", s:rs_team_name[team]), x, y, z, tid, 0)) return 0;
+	Thing_SetTranslation(tid, RS_Tint_Trans(slot, rs_unit_tab[RS_U_SLIMEQUEEN][RS_UT_TINT]));   // owner colour, as the Queen
+	if (RS_Log_On()) Log(s:"RSLOG tumor slot=", d:slot, s:" tid=", d:tid, s:" x=", d:x >> 16);
+	ACS_NamedExecuteAlways("RS_Tumor_Spread", 0, tid, slot);
+	return 1;
+}
+
+// A tumor plants one more tumor RS_TUMOR_SPREAD up the lane after RS_TUMOR_SPREAD_TICS,
+// unless that spot is on creep already. The child spreads in turn, so creep creeps forward
+// until the owner reaches RS_TUMOR_CAP.
+script "RS_Tumor_Spread" (int tid, int slot)
+{
+	Delay(RS_TUMOR_SPREAD_TICS);
+	if (!(ClassifyActor(tid) & ACTOR_ALIVE)) terminate;
+	int team = RS_Slot_Team(slot);
+	int x = GetActorX(tid) + RS_TUMOR_SPREAD * RS_Team_Dir(team), y = GetActorY(tid);
+	if (RS_Creep_Covered(team, x, y)) terminate;
+	RS_Tumor_Plant(slot, x, y, GetActorFloorZ(tid));
+}
+
+script "RS_Creep_UnitSpawned" (int tid, int slot)
+{
+	int team = RS_Slot_Team(slot);
+	if (rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT] != RS_U_SLIMEQUEEN) terminate;
+	Delay(70);
+	while (ClassifyActor(tid) & ACTOR_ALIVE)
+	{
+		int x = GetActorX(tid) - RS_TUMOR_BEHIND * RS_Team_Dir(team), y = GetActorY(tid);
+		if (!RS_Creep_Covered(team, x, y) && RS_Tumor_Plant(slot, x, y, GetActorFloorZ(tid))) Delay(RS_QUEEN_COOLDOWN);
+		else Delay(35);
+	}
+}
+
+script "RS_Ooze_Lay" (void)
+{
+    str team;
+    int a;
+    if (!CheckInventory("RS_OozeLayer")) GiveInventory("RS_OozeLayer", 1);
+    if (CheckInventory("RS_OnOoze") || CheckInventory("RS_OnCreep")) { TakeInventory("RS_OnOoze", 1); terminate; }
+    if (CheckInventory("RS_Chex_Red")) team = "Red";
+    else if (CheckInventory("RS_Chex_Blue")) team = "Blue";
+    else terminate;
+    a = GetActorAngle(0);
+    if (Spawn(StrParam(s:"RS_OozePatch_", s:team), GetActorX(0) - FixedMul(RS_OOZE_BEHIND, cos(a)),
+        GetActorY(0) - FixedMul(RS_OOZE_BEHIND, sin(a)), GetActorFloorZ(0), 0, 0))
+        GiveInventory("RS_OnOoze", 2);
+}
+
+script "RS_Creep_Poison" (int team)
+{
+	int tid = ActivatorTID(), slot = RS_Tid_Slot(tid);
+	if (slot == RS_NO_SLOT || RS_Slot_Team(slot) == team) terminate;
+	if (!(ClassifyActor(tid) & ACTOR_ALIVE)) terminate;
+	if (CheckInventory("RS_CreepPoison")) terminate;
+	GiveInventory("RS_CreepPoison", 1);
+	if (!CheckInventory("RS_CreepPoisonRun"))
+	{
+		GiveInventory("RS_CreepPoisonRun", 1);
+		if (RS_Log_On()) Log(s:"RSLOG creep-poison tid=", d:tid, s:" hp=", d:GetActorProperty(tid, APROP_Health));
+		ACS_NamedExecuteAlways("RS_Creep_PoisonTick", 0, tid);
+	}
+}
+
+script "RS_Creep_PoisonTick" (int tid)
+{
+	while (ClassifyActor(tid) & ACTOR_ALIVE)
+	{
+		Delay(35);
+		if (!(ClassifyActor(tid) & ACTOR_ALIVE) || CheckActorInventory(tid, "RS_CreepPoison") <= 0) break;
+		TakeActorInventory(tid, "RS_CreepPoison", 1);
+		SetActivator(0);
+		Thing_Damage2(tid, RS_CREEP_POISON_DMG, "RS_Poison");
+	}
+	TakeActorInventory(tid, "RS_CreepPoison", 1);
+	TakeActorInventory(tid, "RS_CreepPoisonRun", 1);
+}
