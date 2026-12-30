@@ -1,0 +1,79 @@
+// Place the sideline spectators on each client after the active seats are known.
+
+#define RS_TID_CHEER_SPOT   980
+#define RS_TID_CHEER        984   // + slot * 2 + side: this client's cheerleaders (984-995; the server never uses these TIDs)
+#define RS_CHEER_STEP       110   // map units between a team's cheerleaders along a sideline
+#define RS_CHEER_POLL       35    // tics between checks of the active slots (server) and of rs_cheer_mask (client)
+
+int rs_cheer_shown;               // client: the rs_cheer_mask its cheerleaders show
+
+// Server: bit n set = owner slot n is active (human or AI).
+function int RS_Cheer_Mask (void)
+{
+	int mask = 0;
+	for (int slot = 0; slot < RS_SLOTS; slot++)
+		if (rs_slot_active[slot]) mask |= 1 << slot;
+	return mask;
+}
+
+// Server: run by RS_Main once MATCH SETUP is over; follows seat changes for the rest of the map.
+script "RS_Cheer_Server" (void)
+{
+	int mask;
+	while (TRUE)
+	{
+		mask = RS_Cheer_Mask();
+		if (mask != GetCVar("rs_cheer_mask"))
+		{
+			SetCVar("rs_cheer_mask", mask);
+			if (RS_Log_On()) Log(s:"RSLOG cheer-mask mask=", d:mask);
+		}
+		Delay(RS_CHEER_POLL);
+	}
+}
+
+// Client: stand a cheerleader for every slot in mask beside both of its team's spots, remove the rest.
+function void RS_Cheer_Show (int mask)
+{
+	int slot, side, team, spot, tid;
+	for (slot = 0; slot < RS_SLOTS; slot++)
+	{
+		team = RS_Slot_Team(slot);
+		for (side = 0; side < 2; side++)
+		{
+			tid = RS_TID_CHEER + slot * 2 + side;
+			spot = RS_TID_CHEER_SPOT + team * 2 + side;
+			if (!(mask & (1 << slot))) { Thing_Remove(tid); continue; }
+			if (ThingCount(T_NONE, tid) || !ThingCount(T_NONE, spot)) continue;
+			SpawnForced(StrParam(s:"RS_Cheerleader", d:slot),
+				GetActorX(spot) - RS_Team_Dir(team) * (slot % RS_SLOTS_PER_TEAM) * RS_CHEER_STEP * 1.0,
+				GetActorY(spot), GetActorZ(spot), tid, GetActorAngle(spot) >> 8);
+		}
+	}
+}
+
+// Client: how many cheerleaders this client shows (the RSLOG line below).
+function int RS_Cheer_Count (void)
+{
+	int n = 0;
+	for (int i = 0; i < RS_SLOTS * 2; i++) n += ThingCount(T_NONE, RS_TID_CHEER + i);
+	return n;
+}
+
+script "RS_Cheer_Client" OPEN CLIENTSIDE
+{
+	int mask;
+	// A new map: the server's reset of rs_cheer_mask (RS_Main) arrives within these tics.
+	Delay(RS_CHEER_POLL);
+	while (TRUE)
+	{
+		mask = GetCVar("rs_cheer_mask");
+		if (mask != rs_cheer_shown)
+		{
+			RS_Cheer_Show(mask);
+			rs_cheer_shown = mask;
+			if (RS_Log_On()) Log(s:"RSLOG cheer-show mask=", d:mask, s:" cheerleaders=", d:RS_Cheer_Count());
+		}
+		Delay(RS_CHEER_POLL);
+	}
+}

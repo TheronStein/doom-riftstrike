@@ -1,0 +1,1874 @@
+// Rift Strike match coordinator. RS_Main drives the wave clock and RS_Objectives checks victories.
+// Keep the generated rule tables in the same compilation unit as the systems that read them.
+// The extended ACSE format supports the number of functions this library needs.
+
+#library "riftstrike"
+// ACSE, not compact ACSe: compact writes a CALL's function index as one byte, so ACC stops a
+// compact module at 256 functions ("Too many functions", acc pcode.c PC_AddFunction). ACSE
+// writes 4-byte operands (limit 8192) and Zandronum 3.2.1 reads both (p_acs.cpp NEXTBYTE).
+// Costs only object size. Must come before any code. Map variables stay capped at 128.
+#nocompact
+#include "zcommon.acs"
+#include "rs_units.acs"
+#include "rs_core.acs"
+#include "rs_quake.acs"
+#include "rs_economy.acs"
+#include "rs_research.acs"
+#include "rs_brood.acs"
+#include "rs_creep.acs"
+#include "rs_shrink.acs"
+#include "rs_lob.acs"
+#include "rs_hexen.acs"
+#include "rs_front.acs"
+#include "rs_heroes.acs"                  // Phobos's hero squad: heal, sentries, Squad Link
+#include "rs_stun.acs"                    // Burrow Charge's stun
+#include "rs_dot.acs"                     // damage over time from bullets (Incendiary Shells)
+#include "rs_maul.acs"                    // The Maulotaur's hero: Empower and Sacrifice
+#include "rs_cloak.acs"                   // cloaked units and detectors
+#include "rs_bar.acs"                     // health bars, drawn client-side
+#include "rs_cheer.acs"                   // RSRIFT1's per-player cheerleaders, drawn client-side
+
+// Duke and Heretic test scenes (RS_Test_Scene); defined here because RS_Main starts the live ones.
+#define RS_SCENE_DUKE_ROW     10
+#define RS_SCENE_DUKE_HEAVY   11
+#define RS_SCENE_DUKE_LIVE    12
+#define RS_SCENE_SETUP        20          // MATCH SETUP page after scripted clicks
+#define RS_SCENE_SETUP_START  21          // the same, then START
+#define RS_SCENE_HERETIC_ROW  13          // 13-15: Heretic unit rows (RS_SCENE_HERETIC_ROWS of them)
+#define RS_SCENE_HERETIC_ROWS 3
+#define RS_SCENE_QUAKE_ROW    25          // 25-27: Quake unit rows (rows of rs_scene_her after the Heretic ones)
+#define RS_SCENE_QUAKE_ROWS   3
+#define RS_SCENE_HEXEN_ROW    40          // 40-42: Hexen unit rows (rows of rs_scene_her after the Quake ones)
+#define RS_SCENE_HEXEN_ROWS   3
+#define RS_SCENE_COMPARE      28          // 28-29: Quake units between Doom, Duke and Heretic ones (art review)
+#define RS_SCENE_COMPARES     2
+#define RS_SCENE_HERETIC_LIVE 16
+#define RS_SCENE_FORM         17          // FORM page board icons (rs_cmd_red picks the roster)
+#define RS_SCENE_CHEX_STRIFE  18          // live: Chex tier 2-5 (Red) vs Strife tier 2-5 (Blue)
+#define RS_SCENE_DUEL         23          // live: ~rs_duel_gold (600) of unit rs_duel_a (slot 2) vs the same of rs_duel_b (slot 5); a unique hero fields its squad (RS_Duel_Squad)
+#define RS_SCENE_BASTION_DEATH 32         // a Bastion dies in front of the camera every 3 s (its death effect)
+#define RS_UNSHIELD_QUAKE      3           // Richter strength of the tremor when a CORE's shield bursts (objectives pass)
+#define RS_UNSHIELD_QUAKE_TICS 105         // its length: as long as the burst sweeps the level
+#define RS_SCENE_CORE_DEATH   43          // a Blue and a Red CORE side by side, both killed 2 s later, every 4 s (field + burst)
+#define RS_SCENE_TIMERS       31          // Army page with a tier researching and a geyser building (HUD bars)
+#define RS_SCENE_CROWD        33          // live: a 49-unit Blue wave (slot 5) on the Red base; rs_duel_a 1 adds 20 Red defenders (slot 2)
+#define RS_SCENE_PAD          44          // live: Blue's pad crowded (84 Imps, slot 4), then 21 Spider Masterminds and 84 Imps spawn onto it (slot 5)
+#define RS_SCENE_SIEGE        30          // live: rs_siege_gold of unit rs_duel_a (Red) against the undefended Blue Bastion and Citadel
+#define RS_SIEGE_ADVANCE      2600        // siege units start this far up the lane from Red's gate (mid-lane)
+#define RS_SIEGE_SECONDS      150         // a siege ends after this long if neither side is done
+#define RS_SCENE_SPECTATE     24
+#define RS_SCENE_LOOK         34          // with rs_spectate 1: as 24, then the crosshair on a unit (its info, RS_Hud_LookTick)
+#define RS_SCENE_AIM_BUILDING 999         // scene 34 rs_test_sel: aim at the nearest Bastion or Citadel
+#define RS_SCENE_MORPH        35          // live, headless: Red's first seat (AI off) morphs the middle of three Pig Cops into a Riot Tank (RSLOG morph-test)
+#define RS_SCENE_MORPH_MENU   36
+#define RS_SCENE_MORPH_TROOP  37          // live, headless: Red's first seat (AI off), four Assault Troopers: plain, Jetpack, Assault Commando, plain (RSLOG morph-test)
+#define RS_SCENE_FIELD        38          // live, headless: Red's first seat (AI off) buys unit upgrades and abilities with and without their unit placed (RSLOG field-test)
+#define RS_SCENE_FIELD_MENU   39          // the player's seat, ARMY panel of the Sentry Drone: a bought, then sold, Drone (locked rows); rs_duel_a 1 keeps it placed (open rows)
+#define RS_SCENE_HEROES       45          // live, headless: Red's first seat (AI off) places a hero commander's roster: the cap, a second copy, the half-price first hero (RSLOG hero-test)
+#define RS_SCENE_HEROES_MENU  46
+#define RS_MORPH_TEST_OWNER   62          // scene 35: rs_slot_player of the test seat (not RS_AI, so the AI leaves it alone)
+#define RS_SCENE_CLASH        22          // live: two identical mixed armies (slots 2 and 5), damage-rate log
+#define RS_SCENE_BLINK        19          // live A/B: Arachnotrons with Blink (Red 1) and without (Red 2) vs Imps
+#include "rs_ai.acs"
+#include "rs_hud.acs"
+#include "rs_setup.acs"
+#include "rs_spectate.acs"
+#include "rs_selfplay.acs"               // test tool: one player commands both sides (MATCH SETUP "You:" row, rs_dev_selfplay)
+#include "rs_guide.acs"                  // F1 Commander Guide, drawn client-side (after rs_hud.acs: its colours and icon sizes)
+
+#define RS_LOG_TICS       35
+#define RS_COMMANDER_LIFT 384.0          // commanders start this far above their start spot
+#define RS_END_DELAY      (10 * 35)
+
+int rs_winner = -1;
+int rs_slots_ready;                      // RS_Main has set the seats up (RS_Commander_Run waits for it)
+#include "rs_final.acs"                  // reads rs_winner
+
+// One PatrolPoint per (team, column) next to the team's map goal, each column's lateral
+// offset from the formation grid, so a wave keeps its width all the way down the lane.
+// arg0 = itself, like the map goal: reaching it never sends a unit on to another point.
+// Goals float at RS_AIR_CRUISE so flyers cruise at that height (rs_economy.acs); walkers
+// ignore a goal's height.
+function void RS_Lane_Init (void)
+{
+    int team, col, tid, x, y, z;
+    for (team = 0; team < 2; team++)
+    {
+        x = GetActorX(RS_Goal(team));
+        z = GetActorZ(RS_Goal(team)) + RS_AIR_CRUISE * 1.0;
+        for (col = 0; col < RS_GRID_COLS; col++)
+        {
+            tid = RS_Lane_Goal(team, col);
+            y = GetActorY(RS_Goal(team)) + RS_COL_SPACING * (2 * col - (RS_GRID_COLS - 1)) / 2 * 1.0;
+            if (!SpawnForced("RS_LaneGoal", x, y, z, tid, 0))
+            {
+                if (RS_Log_On()) Log(s:"RSLOG lane-goal-failed team=", d:team, s:" col=", d:col);
+                continue;
+            }
+            SetThingSpecial(tid, 0, tid);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Buildings
+
+function void RS_Building_Spawn (int team, str cls, int spot, int tid, int pct, int tint)
+{
+    if (!SpawnSpotForced(cls, spot, tid, RS_Team_Face(team)))
+    {
+        if (RS_Log_On()) Log(s:"RSLOG building-spawn-failed class=", s:cls);
+        return;
+    }
+    // Buildings take the colour of the team's first slot, on their own tint profile (-1: none).
+    if (tint >= 0) Thing_SetTranslation(tid, RS_Tint_Trans(team * RS_SLOTS_PER_TEAM, tint));
+    if (pct != 100)
+    SetActorProperty(tid, APROP_Health, GetActorProperty(tid, APROP_Health) * pct / 100);
+    ACS_NamedExecuteAlways("RS_Building_Anchor", 0, tid);
+}
+
+#define RS_ANCHOR_Z_SLACK 10.0
+script "RS_Building_Anchor" (int tid)
+{
+    int x = GetActorX(tid), y = GetActorY(tid), z = GetActorFloorZ(tid);
+    while (ThingCount(T_NONE, tid) > 0 && GetActorProperty(tid, APROP_Health) > 0)
+    {
+        if (GetActorVelX(tid) || GetActorVelY(tid) || GetActorVelZ(tid))
+            SetActorVelocity(tid, 0, 0, 0, false, false);
+        int dz = GetActorZ(tid) - z;
+        if (dz < 0) dz = -dz;
+        if (GetActorX(tid) != x || GetActorY(tid) != y || dz > RS_ANCHOR_Z_SLACK)
+        {
+            if (RS_Log_On()) Log(s:"RSLOG building-anchor tid=", d:tid, s:" dx=", f:GetActorX(tid) - x, s:" dy=", f:GetActorY(tid) - y, s:" dz=", f:GetActorZ(tid) - z);
+            SetActorPosition(tid, x, y, z, 0);
+        }
+        Delay(1);
+    }
+}
+
+#define RS_CORE_FIELD_Z 105.0
+#define RS_CORE_FIELD_NEAR 80.0   // past the gem's 73-unit reach
+#define RS_CORE_FIELD_NEAR_VOXEL 2.0
+#define RS_PLAYER_EYE 41.0        // a pawn's view height, should GetActorViewHeight read 0
+script "RS_CoreField_Aim" (int part) CLIENTSIDE
+{
+    int voxel = GetCVar("r_drawvoxels") && (GetCVar("vid_renderer") == 0 || GetCVar("gl_use_models"));
+    if (voxel && part == 0) { SetResultValue(0); terminate; }
+    int near = voxel ? RS_CORE_FIELD_NEAR_VOXEL : RS_CORE_FIELD_NEAR;
+    // The activator is the field; its target is its CORE.
+    SetActivator(0, AAPTR_TARGET);
+    int cx = GetActorX(0), cy = GetActorY(0), cz = GetActorZ(0) + RS_CORE_FIELD_Z;
+    int pn = ConsolePlayerNumber(), cam = CheckPlayerCamera(pn), ex, ey, ez, eye;
+    if (cam > 0) { ex = GetActorX(cam); ey = GetActorY(cam); ez = GetActorZ(cam); }
+    else if (pn >= 0 && SetActivatorToPlayer(pn))
+    {
+        eye = GetActorViewHeight(0);
+        if (eye <= 0) eye = RS_PLAYER_EYE;
+        ex = GetActorX(0); ey = GetActorY(0); ez = GetActorZ(0) + eye;
+    }
+    else { ex = cx; ey = cy; ez = cz; }
+    int dx = ex - cx, dy = ey - cy, dz = ez - cz;
+    int across = VectorLength(dx, dy), dist = VectorLength(across, dz);
+    if (dist < 1.0)
+    {
+        SetResultValue(part == 2 ? RS_CORE_FIELD_Z >> 16 : 0);
+        terminate;
+    }
+    // The ratio first: near times a long distance would overflow 16.16.
+    if (part == 0) SetResultValue((VectorAngle(dx, dy) & 0xFFFF) * 360 >> 16);
+    else if (part == 1) SetResultValue(FixedMul(near, FixedDiv(across, dist)) >> 16);
+    else SetResultValue((RS_CORE_FIELD_Z + FixedMul(near, FixedDiv(dz, dist))) >> 16);
+}
+
+// Owner slot of a unit or building TID (a building counts as its team's first slot).
+function int RS_Owner_Slot (int tid)
+{
+    for (int team = 0; team < 2; team++)
+    {
+        if (tid == RS_Tid_Cit(team) || tid == RS_Tid_Bas(team)) return team * RS_SLOTS_PER_TEAM;
+    }
+    return RS_Tid_Slot(tid);
+}
+
+script "RS_Core_Dying" (void)
+{
+    rs_core_dying = 1;
+    if (RS_Log_On()) Log(s:"RSLOG core-dying tid=", d:ActivatorTID(), s:" tic=", d:Timer());
+}
+
+script "RS_Core_Sound" (int blast)
+{
+    if (blast) AmbientSound("rs/core/explode", 127);
+    else AmbientSound("rs/core/charge", 127);
+}
+
+#define RS_PURGE_DAMAGE 250
+#define RS_PURGE_RADIUS 384
+script "RS_Core_Purge" (void)
+{
+    int me = ActivatorTID(), team = -1, slot, tid, n = 0;
+    int x = GetActorX(0), y = GetActorY(0), z = GetActorZ(0);
+    if (me == RS_Tid_Cit(0)) team = 0;
+    else if (me == RS_Tid_Cit(1)) team = 1;
+    if (team < 0) terminate;
+    for (slot = 0; slot < RS_SLOTS; slot++)
+    {
+        if (RS_Slot_Team(slot) == team) continue;
+        for (tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN; tid++)
+        {
+            if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+            if (VectorLength(GetActorX(tid) - x, GetActorY(tid) - y) > RS_PURGE_RADIUS * 1.0) continue;
+            if (GetActorZ(tid) - z > RS_PURGE_RADIUS * 1.0 || z - GetActorZ(tid) > RS_PURGE_RADIUS * 1.0) continue;
+            Thing_Damage2(tid, RS_PURGE_DAMAGE, "None");
+            n++;
+        }
+    }
+    if (RS_Log_On() && n) Log(s:"RSLOG core-purge core=", s:rs_team_name[team], s:" hit=", d:n, s:" tic=", d:Timer());
+}
+
+script "RS_Core_Wipe" (void)
+{
+    int me = ActivatorTID(), team = -1, slot, tid, n = 0;
+    if (me == RS_Tid_Cit(0)) team = 0;
+    else if (me == RS_Tid_Cit(1)) team = 1;
+    if (team < 0) terminate;
+    SetActivator(0);
+    for (slot = 0; slot < RS_SLOTS; slot++)
+    {
+        for (tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN; tid++)
+        {
+            if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+            GiveActorInventory(tid, "RS_Sacrificed", 1);
+            GiveActorInventory(tid, "RS_WipeBare", 1);   // shootable again: Thing_Destroy skips a burrowed unit
+            Thing_Destroy(tid, 1, 0);
+            n++;
+        }
+    }
+    if (!RS_Log_On()) terminate;
+    Log(s:"RSLOG core-wipe core=", s:rs_team_name[team], s:" killed=", d:n, s:" tic=", d:Timer());
+    // One tic later: how many units still live (0 = the wipe took them all; the test reads it).
+    Delay(1);
+    n = 0;
+    for (tid = RS_TID_UNIT_BASE; tid < RS_TID_UNIT_BASE + RS_SLOTS * RS_TID_SLOT_SPAN; tid++)
+        if (ClassifyActor(tid) & ACTOR_ALIVE) n++;
+    Log(s:"RSLOG core-wipe-left n=", d:n);
+}
+
+function int RS_Building_Alive (int tid)
+{
+    return ThingCount(T_NONE, tid) > 0 && GetActorProperty(tid, APROP_Health) > 0;
+}
+
+// ---------------------------------------------------------------- Match flow
+
+// rs_cmd_red / rs_cmd_blue (RS_CMD_* index, -1 = keep the default, -2 = random per seat)
+// pick the commander of every slot of a team, e.g. +set rs_cmd_blue 2 puts the Cycloid
+// Emperor on Blue.
+#define RS_CMD_CVAR_RANDOM -2
+function void RS_Cmd_Override (void)
+{
+    int slot, cmd;
+    for (slot = 0; slot < RS_SLOTS; slot++)
+    {
+        cmd = GetCVar("rs_cmd_red");
+        if (RS_Slot_Team(slot) == RS_TEAM_BLUE) cmd = GetCVar("rs_cmd_blue");
+        if (cmd >= 0) rs_slot_cmd[slot] = cmd % RS_CMD_COUNT;
+        if (cmd == RS_CMD_CVAR_RANDOM) rs_slot_cmd[slot] = RS_Cmd_Random();   // among the games that are on
+    }
+}
+
+function void RS_Wave_Log (int wave, int slot, int army)
+{
+    str who = "ai";
+    if (rs_slot_player[slot] != RS_AI) who = StrParam(s:"player ", d:rs_slot_player[slot]);
+    if (RS_Log_On()) Log(s:"RSLOG wave=", d:wave, s:" slot=", d:slot, s:" ", s:who, s:" cmd=", s:rs_cmd_name[rs_slot_cmd[slot]],
+    s:" gold=", d:rs_gold[slot], s:" income/min=", d:RS_Income_PerMin(slot), s:" tier=", d:rs_tier[slot],
+    s:" geysers=", d:rs_geyser[slot][0], s:"/", d:rs_geyser[slot][1], s:" army=", d:army);
+    if (!RS_Log_On()) return;
+    // The formation by unit name, so a test run shows which roster units were bought.
+    str units = "";
+    for (int c = 0; c < RS_CELLS; c++)
+    {
+        if (rs_form[slot][c] >= 0) units = StrParam(s:units, s:rs_unit_name[RS_Unit_Variant(slot, rs_form[slot][c])], s:",");
+    }
+    Log(s:"RSLOG form wave=", d:wave, s:" slot=", d:slot, s:" units=", s:units);
+}
+
+function void RS_Wave_Spawn (int wslot_red, int wslot_blue, int quad)
+{
+    int c, k, team, army_red = 0, army_blue = 0;
+    for (c = 0; c < RS_CELLS; c++)
+    {
+        for (k = 0; k < 2; k++)
+        {
+            team = (c + k + rs_wave_now) % 2;
+            if (team == RS_TEAM_RED) { if (wslot_red != RS_NO_SLOT) army_red += RS_Formation_Cell(wslot_red, c, quad & 1, RS_GOAL_LANE); }
+            else if (wslot_blue != RS_NO_SLOT) army_blue += RS_Formation_Cell(wslot_blue, c, (quad >> 1) & 1, RS_GOAL_LANE);
+        }
+    }
+    if (wslot_red != RS_NO_SLOT) RS_Wave_Log(rs_wave_now, wslot_red, army_red);
+    if (wslot_blue != RS_NO_SLOT) RS_Wave_Log(rs_wave_now, wslot_blue, army_blue);
+}
+
+// Match-flow work that runs as its own script instance (RS_Run, rs_core.acs), so a long tic of it
+// can never get RS_Main, RS_Objectives or RS_Final_Clock killed: a wave's spawn, middle control,
+// the Arch-viles' raising, and the Final Battle's spawns and log (RS_STEP_*, rs_core.acs).
+// Result 0 = cut off by the engine.
+script "RS_Step" (int what, int a, int b, int c)
+{
+    SetResultValue(0);
+    if (what == RS_STEP_SPAWN) RS_Wave_Spawn(a, b, c);
+    else if (what == RS_STEP_MID) RS_Mid_Update();
+    else if (what == RS_STEP_VILE) RS_Vile_Tick();
+    else if (what == RS_STEP_FINAL_RANK) RS_Final_SpawnRank(a);
+    else if (what == RS_STEP_FINAL_DONE) RS_Final_Done();
+    SetResultValue(1);
+}
+
+script "RS_Main" OPEN
+{
+    int pct = RS_Max(1, RS_Min(100, GetCVar("rs_building_pct"))), team, slot, quad;
+    int wslot[2];
+
+    // Units are enemies only through DesignatedTeam, which the engine honours in team modes
+    // alone: launched without +teamgame, the two armies walk through each other. ACS cannot
+    // switch the mode (SetCVar refuses engine CVARs), so say how to launch.
+    if (!GetCVar("teamgame") && !GetCVar("teamplay")) ACS_NamedExecuteAlways("RS_Need_Teams", 0);
+    RS_Slots_Init();
+    SetCVar("rs_cheer_mask", 0);   // no cheerleaders until START (rs_cheer.acs); the CVar outlives the last map
+    RS_Cmd_Override();
+    RS_Econ_Init();
+    RS_Hud_Init();
+    RS_Lane_Init();
+    rs_slots_ready = 1;      // players may take seats now (RS_Commander_Run waits for it)
+    if (RS_Log_On()) Log(s:"RSLOG start teamgame=", d:GetCVar("teamgame"), s:" building_pct=", d:pct);
+    for (team = 0; team < 2; team++)
+    {
+        str sfx = "_Red";
+        if (team == RS_TEAM_BLUE) sfx = "_Blue";
+        RS_Building_Spawn(team, StrParam(s:"RS_Citadel", s:sfx), RS_Spot_Cit(team), RS_Tid_Cit(team), pct, -1);   // the core gem is drawn in its team colour
+        RS_Building_Spawn(team, StrParam(s:"RS_Bastion", s:sfx), RS_Spot_Bas(team), RS_Tid_Bas(team), pct, -1);   // the tower is drawn in its team colour (RSBT A/B)
+        rs_team_st[team][RS_TS_BASTION_MAX] = RS_Max(1, GetActorProperty(RS_Tid_Bas(team), APROP_Health));
+    }
+
+    // Live scenes need no player (the headless client never enters), so they start here.
+    if (GetCVar("rs_test_hud") == RS_SCENE_DUKE_LIVE || GetCVar("rs_test_hud") == RS_SCENE_HERETIC_LIVE
+        || GetCVar("rs_test_hud") == RS_SCENE_CHEX_STRIFE || GetCVar("rs_test_hud") == RS_SCENE_BLINK
+        || GetCVar("rs_test_hud") == RS_SCENE_CLASH || GetCVar("rs_test_hud") == RS_SCENE_DUEL
+        || GetCVar("rs_test_hud") == RS_SCENE_SIEGE || GetCVar("rs_test_hud") == RS_SCENE_CROWD
+        || GetCVar("rs_test_hud") == RS_SCENE_MORPH || GetCVar("rs_test_hud") == RS_SCENE_MORPH_TROOP
+        || GetCVar("rs_test_hud") == RS_SCENE_FIELD || GetCVar("rs_test_hud") == RS_SCENE_PAD || (GetCVar("rs_test_hud") == RS_SCENE_LOOK && GetCVar("rs_duel_b"))
+        || GetCVar("rs_test_hud") == RS_SCENE_HEROES)
+    ACS_NamedExecute("RS_Test_Live", 0, GetCVar("rs_test_hud"));
+    // The first player in sets the match up (rs_setup.acs): nothing starts until START.
+    while (RS_Setup_Pending()) Delay(1);
+    ACS_NamedExecute("RS_Cheer_Server", 0);   // each active seat's cheerleaders, from now on (rs_cheer.acs)
+    rs_wave_eta = RS_First_Wave_Seconds() * 35;
+    // Waves run until the time limit's Final Battle (rs_final.acs) takes over.
+    while (rs_winner < 0 && !rs_final[RS_FB_ROUND])
+    {
+        while (rs_wave_eta > 0 && !rs_final[RS_FB_ROUND])
+        {
+            Delay(1);
+            if (RS_SelfPlay_Hold()) continue;     // dev self-play: the clock is paused (rs_selfplay.acs)
+            rs_wave_eta--;
+            // Between waves, each AI seat reacts to its own wave once a second, one seat per tic
+            // (rs_ai.acs RS_AI_Midwave; the per-tic ACS limit, as for the turns below).
+            slot = rs_wave_eta % 35;
+            if (slot < RS_SLOTS && rs_slot_active[slot] && rs_slot_player[slot] == RS_AI) RS_AI_Midwave(slot, rs_wave_now);
+        }
+        if (rs_final[RS_FB_ROUND]) break;
+        rs_wave_now++;
+        for (team = 0; team < 2; team++) rs_team_st[team][RS_TS_FORM_VALUE] = RS_AI_TeamValue(team);
+        for (slot = 0; slot < RS_SLOTS; slot++)
+        {
+            if (!rs_slot_active[slot]) continue;
+            if (rs_slot_player[slot] == RS_AI) { RS_AI_Turn(slot, rs_wave_now); Delay(1); }
+        }
+        // ...but each team spawns only the next player's formation in its rotation.
+        quad = 0;
+        for (team = 0; team < 2; team++)
+        {
+            wslot[team] = RS_Team_NextSlot(team);
+            if (wslot[team] == RS_NO_SLOT) continue;
+            rs_team_st[team][RS_TS_TEAM_TURN] = wslot[team];
+            rs_ai_tab[wslot[team]][RS_AS_SPAWNED] = rs_wave_now;     // RS_AI_Midwave: its wave is out
+            quad |= RS_Quake_Surge(wslot[team]) << team;   // Quad Surge (rs_quake.acs): a Quake commander's every 4th wave
+        }
+        // Both formations, interleaved cell by cell (RS_Wave_Spawn), as a step of their own.
+        RS_Run("RS_Step", RS_STEP_SPAWN, wslot[RS_TEAM_RED], wslot[RS_TEAM_BLUE], quad);
+        // Re-read every wave so a server admin can change the pace mid-match.
+        rs_wave_eta = RS_Wave_Seconds() * 35;
+    }
+}
+
+// Income, middle control, Bastion bounty and the win condition, every second.
+script "RS_Objectives" OPEN
+{
+    int team, enemy;
+    while (RS_Setup_Pending()) Delay(1);     // no income while the match is being set up
+    while (rs_winner < 0)
+    {
+        Delay(RS_LOG_TICS);
+        // The unit scans run as steps of their own (RS_Run): a long one must not stop income or the win check.
+        RS_Run("RS_Step", RS_STEP_MID, 0, 0, 0);
+        if (!RS_SelfPlay_Paused())             // dev self-play's paused clock freezes the economy too
+        {
+            RS_Econ_Tick();
+            RS_Tier_Tick();
+        }
+        RS_Run("RS_Step", RS_STEP_VILE, 0, 0, 0);
+        for (team = 0; team < 2; team++)
+        {
+            enemy = 1 - team;
+            if (!rs_team_st[enemy][RS_TS_BASTION_DOWN] && !RS_Building_Alive(RS_Tid_Bas(enemy)))
+            {
+                rs_team_st[enemy][RS_TS_BASTION_DOWN] = 1;
+                SetActorState(RS_Tid_Cit(enemy), "Unshield");
+                // The shield bursts across the whole level (RS_CoreBurst): everyone feels it. Tremor radius 255 * 64 units.
+                Radius_Quake(RS_UNSHIELD_QUAKE, RS_UNSHIELD_QUAKE_TICS, 0, 255, RS_Tid_Cit(enemy));
+                RS_Bounty_Bastion(team);
+                if (RS_Log_On()) Log(s:"RSLOG bastion-fallen team=", s:rs_team_name[enemy], s:" bounty-to=", s:rs_team_name[team]);
+                HudMessageBold(s:"\cf", s:rs_team_name[enemy], s:" Bastion destroyed!\n\cjits CORE's shield is down";
+                HUDMSG_FADEOUT, 1, CR_UNTRANSLATED, 0.5, 0.25, 3.0, 1.0);
+            }
+            if (!RS_Building_Alive(RS_Tid_Cit(enemy)))
+            {
+                rs_winner = team;
+                if (RS_Log_On()) Log(s:"RSLOG winner=", s:rs_team_name[team], s:" wave=", d:rs_wave_now, s:" final-round=", d:rs_final[RS_FB_ROUND]);
+                HudMessageBold(s:"\cd", s:rs_team_name[team], s:" team wins";
+                HUDMSG_FADEOUT, 1, CR_UNTRANSLATED, 0.5, 0.4, 5.0, 1.0);
+                Delay(RS_END_DELAY);
+                if (RS_Log_On()) Log(s:"RSLOG done");
+                Exit_Normal(0);
+                terminate;
+            }
+        }
+    }
+}
+
+#define RS_SCENE_LINEUP_FIRST 4
+#define RS_SCENE_LINEUPS      5
+#define RS_SCENE_LINEUP_MAX   4
+#define RS_SCENE_BUILDINGS    9
+#define RS_SCENE_CAMERA_X     -600.0
+int rs_scene_lineup[RS_SCENE_LINEUPS][RS_SCENE_LINEUP_MAX] = {
+    { RS_U_ZOMBIEMAN, RS_U_SHOTGUNGUY, RS_U_IMP, RS_U_CHAINGUNNER },
+    { RS_U_DEMON, RS_U_SPECTRE, RS_U_LOSTSOUL, RS_U_CACODEMON },
+    { RS_U_HELLKNIGHT, RS_U_BARON, RS_U_REVENANT, RS_U_ARCHVILE },
+    { RS_U_MANCUBUS, RS_U_ARACHNOTRON, RS_U_CYBERDEMON, -1 },
+    { RS_U_MASTERMIND, -1, -1, -1 }
+};
+int rs_scene_spacing[RS_SCENE_LINEUPS] = { 72, 96, 96, 150, 300 };   // map units between sprites
+// Heretic rows: first and last unit (consecutive in units.toml), map units per pair, camera
+// distance and height.
+int rs_scene_her[RS_SCENE_HERETIC_ROWS + RS_SCENE_QUAKE_ROWS + RS_SCENE_HEXEN_ROWS][5] = {
+    { RS_U_GARGOYLE, RS_U_SABRECLAW, 150, 640, 40 },
+    { RS_U_DISCIPLE, RS_U_WARLORD, 200, 640, 56 },
+    { RS_U_IRONLICH, RS_U_MAULOTAUR, 240, 760, 72 },
+    { RS_U_ROTTWEILER, RS_U_QSPAWN, 96, 400, 40 },
+    { RS_U_OGRE, RS_U_SHAMBLER, 140, 460, 56 },
+    { RS_U_CHTHON, RS_U_THICKSHAMBLER, 220, 700, 90 },
+    { RS_U_ETTIN, RS_U_DARKBISHOP, 110, 360, 44 },
+    { RS_U_SLAUGHTAUR, RS_U_MENELKIR, 130, 380, 48 },
+    { RS_U_WYVERN, RS_U_HERESIARCH, 200, 560, 72 }
+};
+
+// Review rows: up to RS_SCENE_CMP_MAX units (-1 ends a row), map units per pair, camera
+// distance and height.
+#define RS_SCENE_CMP_MAX 10
+int rs_scene_cmp[RS_SCENE_COMPARES][RS_SCENE_CMP_MAX] = {
+    { RS_U_ZOMBIEMAN, RS_U_GRUNT, RS_U_TROOPER, RS_U_QKNIGHT, RS_U_WARRIOR, RS_U_QENFORCER, RS_U_ROTTWEILER, -1, -1, -1 },
+    { RS_U_HELLKNIGHT, RS_U_OGRE, RS_U_PIGCOP, RS_U_DEATHKNIGHT, RS_U_GOLEM, RS_U_FIEND, RS_U_IMP, RS_U_SHAMBLER, RS_U_QZOMBIE, RS_U_VORE }
+};
+int rs_scene_cmp_pos[RS_SCENE_COMPARES][3] = { { 100, 400, 36 }, { 150, 820, 64 } };
+
+// A review row: like RS_Scene_Pairs, but over a list of units from any race.
+function void RS_Scene_Review (int tid, int row)
+{
+    int n, i, y, gap = rs_scene_cmp_pos[row][0];
+    for (n = 0; n < RS_SCENE_CMP_MAX; n++) { if (rs_scene_cmp[row][n] < 0) break; }
+    int rz = GetActorFloorZ(tid);
+    SetActorPosition(tid, GetActorX(tid), 0, rz + rs_scene_cmp_pos[row][2] * 1.0, 0);
+    int rx = GetActorX(tid) + rs_scene_cmp_pos[row][1] * 1.0;
+    SetActorAngle(tid, 0);
+    SetActorPitch(tid, -0.03);   // look up a little: the units sit below the team-mode banner
+    for (i = 0; i < n; i++)
+    {
+        y = (n - 1) * gap / 2 - i * gap;
+        RS_Scene_Unit(0, rs_scene_cmp[row][i], i, rx, (y + gap / 4) * 1.0, rz, 1);
+        RS_Scene_Unit(3, rs_scene_cmp[row][i], i, rx, (y - gap / 4) * 1.0, rz, 1);
+    }
+}
+
+// A Heretic row: each unit twice, the red owner's copy left of the blue owner's, all dormant.
+function void RS_Scene_Pairs (int tid, int row)
+{
+    int first = rs_scene_her[row][0], n = rs_scene_her[row][1] - first + 1, gap = rs_scene_her[row][2];
+    int i, y;
+    int rz = GetActorFloorZ(tid);
+    // The single-player start hugs the lane wall: view from the lane's centre line instead.
+    SetActorPosition(tid, GetActorX(tid), 0, rz + rs_scene_her[row][4] * 1.0, 0);
+    int rx = GetActorX(tid) + rs_scene_her[row][3] * 1.0;
+    SetActorAngle(tid, 0);
+    SetActorPitch(tid, 0.03);
+    for (i = 0; i < n; i++)
+    {
+        // +y is screen left; pair i is centred on y, red a quarter gap left, blue right.
+        y = (n - 1) * gap / 2 - i * gap;
+        RS_Scene_Unit(0, first + i, i, rx, (y + gap / 4) * 1.0, rz, 1);
+        RS_Scene_Unit(3, first + i, i, rx, (y - gap / 4) * 1.0, rz, 1);
+    }
+}
+
+// Scene 3: make the six staged units dormant once their bars exist.
+function void RS_Scene_Freeze (void)
+{
+    for (int i = 0; i < 3; i++)
+    {
+        Thing_Deactivate(RS_TID_UNIT_BASE + RS_TID_SLOT_SPAN - 1 - i);
+        Thing_Deactivate(RS_TID_UNIT_BASE + 3 * RS_TID_SLOT_SPAN + RS_TID_SLOT_SPAN - 1 - i);
+    }
+}
+
+// A scene unit: TIDs from the top of the owner slot's range, so RS_Tid_Slot (and the bar tint) works.
+function int RS_Scene_Unit (int slot, int unit, int k, int x, int y, int z, int dormant)
+{
+    int u = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN + RS_TID_SLOT_SPAN - 1 - k;
+    if (!Spawn(RS_Unit_Class(RS_Slot_Team(slot), unit), x, y, z, u, 128)) return 0;
+    Thing_SetTranslation(u, RS_Tint_Trans(slot, rs_unit_tab[unit][RS_UT_TINT]));
+    if (dormant) Thing_Deactivate(u);
+    return u;
+}
+
+function void RS_Test_Morph (int slot, int live)
+{
+    int c, up = -1, k, before, result, locked;
+    if (live) rs_slot_player[slot] = RS_MORPH_TEST_OWNER;
+    rs_slot_cmd[slot] = RS_CMD_EMPEROR;
+    for (c = 0; c < RS_CELLS; c++) RS_Sell(slot, c);
+    rs_tier[slot] = 1;
+    rs_gold[slot] = 1000;
+    for (c = 6; c <= 8; c++) RS_Buy(slot, RS_U_PIGCOP, c);
+    for (k = 0; RS_Morph_At(RS_U_PIGCOP, k) >= 0; k++)
+        if (rs_unitup_tab[RS_Morph_At(RS_U_PIGCOP, k)][RS_UU_INTO] == RS_U_TANK) up = RS_Morph_At(RS_U_PIGCOP, k);
+    locked = RS_Morph(slot, 7, up);
+    rs_tier[slot] = 2;
+    before = rs_gold[slot];
+    result = RS_Morph(slot, 7, up);
+    if (RS_Log_On())
+    {
+        Log(s:"RSLOG morph-test slot=", d:slot, s:" tier1=", d:locked, s:" (", d:RS_BUY_NEEDTIER, s:" = needs tier) result=", d:result,
+            s:" gold ", d:before, s:" -> ", d:rs_gold[slot], s:" taken=", d:before - rs_gold[slot],
+            s:" expected=", d:rs_unit_tab[RS_U_TANK][RS_UT_COST] - rs_unit_tab[RS_U_PIGCOP][RS_UT_COST],
+            s:" cell_paid=", d:rs_form_paid[slot][7], s:" tank_price=", d:rs_unit_tab[RS_U_TANK][RS_UT_COST]);
+        Log(s:"RSLOG morph-test board 6=", s:rs_unit_name[rs_form[slot][6]], s:" 7=", s:rs_unit_name[rs_form[slot][7]], s:" 8=", s:rs_unit_name[rs_form[slot][8]],
+            s:" | Pig Cops spawn as ", s:rs_unit_name[RS_Unit_Variant(slot, RS_U_PIGCOP)],
+            s:" | Research offers Riot Tank=", d:RS_UnitUp_Allowed(slot, up), s:" buy=", d:RS_UnitUp_Buy(slot, up), s:" (", d:RS_BUY_LOCKED, s:" = refused)");
+    }
+    ACS_NamedExecuteAlways("RS_Morph_Watch", 0, slot, rs_slot_tid_next[slot], 3);
+    if (live) return;
+    // The menu for the screenshot: the right-hand Pig Cop picked, the cursor on its Riot Tank row.
+    rs_hud_tab[slot][RS_HS_SEL] = -1;
+    rs_hud_tab[slot][RS_HS_PICK] = 8;
+    rs_hud_tab[slot][RS_HS_PAGE] = RS_PAGE_FORM;
+    for (k = 0; RS_Morph_At(RS_U_PIGCOP, k) >= 0; k++) if (RS_Morph_At(RS_U_PIGCOP, k) == up) c = k;
+    rs_hud_tab[slot][RS_HS_CX] = RS_FORM_X + 60;
+    rs_hud_tab[slot][RS_HS_CY] = RS_MORPH_Y + (c + 1) * RS_LINE_H + RS_LINE_H / 2;
+    RS_Hud_SetOpen(slot, 1);
+}
+
+function void RS_Test_Heroes (int slot, int live)
+{
+    int cmd = -1, c, u, n = 0, res, before, first = -1, half, last = -1;
+    for (c = RS_CMD_COUNT - 1; c >= 0; c--) if (rs_cmd_tab[c][RS_CT_HEROCAP] > 0 || rs_cmd_tab[c][RS_CT_FIRSTHALF]) cmd = c;
+    if (cmd < 0)
+    {
+        if (RS_Log_On()) Log(s:"RSLOG hero-test none: no commander has a hero_cap or first_half");
+        return;
+    }
+    if (live) rs_slot_player[slot] = RS_MORPH_TEST_OWNER;
+    rs_slot_cmd[slot] = cmd;
+    for (c = 0; c < RS_CELLS; c++) RS_Sell(slot, c);
+    rs_tier[slot] = RS_TIER_MAX;
+    rs_gold[slot] = 20000;
+    rs_hero_used[slot] = 0;
+    for (u = 0; u < RS_UNIT_COUNT; u++)
+    {
+        if (!RS_Unit_Buyable(slot, u)) continue;
+        if (!(rs_unit_tab[u][RS_UT_LIMIT] & RS_UL_HERO)) continue;
+        before = rs_gold[slot];
+        half = RS_Hero_Half(slot, u);
+        res = RS_Buy(slot, u, RS_GRID_COLS + 4 + n);
+        if (RS_Log_On()) Log(s:"RSLOG hero-test buy unit=", s:rs_unit_name[u], s:" result=", d:res, s:" paid=", d:before - rs_gold[slot],
+            s:" cost=", d:rs_unit_tab[u][RS_UT_COST], s:" half=", d:half, s:" heroes=", d:RS_Hero_Count(slot), s:"/", d:rs_cmd_tab[cmd][RS_CT_HEROCAP]);
+        if (res == RS_BUY_OK && first < 0) first = u;
+        if (res == RS_BUY_OK) last = u;
+        n++;
+    }
+    if (first >= 0)
+    {
+        res = RS_Buy(slot, first, 0);
+        if (RS_Log_On()) Log(s:"RSLOG hero-test copy unit=", s:rs_unit_name[first], s:" result=", d:res, s:" (", d:RS_BUY_UNIQUE, s:" = unique)");
+        // The last hero placed, a second time: refused only if it is unique too.
+        res = RS_Buy(slot, last, 1);
+        if (RS_Log_On()) Log(s:"RSLOG hero-test copy unit=", s:rs_unit_name[last], s:" result=", d:res, s:" (", d:RS_BUY_OK, s:" = bought)");
+        if (live)
+        {
+            RS_Sell(slot, RS_GRID_COLS + 4);
+            before = rs_gold[slot];
+            res = RS_Buy(slot, first, RS_GRID_COLS + 4);
+            if (RS_Log_On()) Log(s:"RSLOG hero-test rebuy unit=", s:rs_unit_name[first], s:" result=", d:res, s:" paid=", d:before - rs_gold[slot],
+                s:" cost=", d:rs_unit_tab[first][RS_UT_COST], s:" heroes=", d:RS_Hero_Count(slot));
+        }
+    }
+    if (live) return;
+    rs_hud_tab[slot][RS_HS_SEL] = -1;
+    rs_hud_tab[slot][RS_HS_PAGE] = RS_PAGE_ARMY;
+    rs_hud_tab[slot][RS_HS_CX] = RS_LEFT_X + 60;
+    rs_hud_tab[slot][RS_HS_CY] = RS_UNIT_Y + RS_UNIT_H / 2;
+    RS_Hud_SetOpen(slot, 1);
+}
+
+function void RS_Test_Field (int slot, int live)
+{
+    int c, k, up1 = -1, up2 = -1, tank = -1, a, b, d, e;
+    if (live) rs_slot_player[slot] = RS_MORPH_TEST_OWNER;
+    rs_slot_cmd[slot] = RS_CMD_EMPEROR;
+    for (c = 0; c < RS_CELLS; c++) RS_Sell(slot, c);
+    rs_tier[slot] = 3;
+    rs_gold[slot] = 5000;
+    for (k = 0; k < RS_UNITUP_COUNT; k++)
+    {
+        if (rs_unitup_tab[k][RS_UU_UNIT] != RS_U_DRONE || rs_unitup_tab[k][RS_UU_INTO] >= 0) continue;
+        if (up1 < 0) up1 = k;
+        else if (up2 < 0) up2 = k;
+    }
+    a = RS_UnitUp_Buy(slot, up1);
+    RS_Buy(slot, RS_U_DRONE, 7);
+    b = RS_UnitUp_Buy(slot, up1);
+    RS_Sell(slot, 7);
+    d = RS_UnitUp_Buy(slot, up2);
+    if (!live)
+    {
+        // The screenshot: the Drone's panel, sold (locked rows) or, with rs_duel_a 1, placed again.
+        if (GetCVar("rs_duel_a") == 1) RS_Buy(slot, RS_U_DRONE, 7);
+        rs_hud_tab[slot][RS_HS_SEL] = RS_U_DRONE;
+        rs_hud_tab[slot][RS_HS_PICK] = -1;
+        rs_hud_tab[slot][RS_HS_PAGE] = RS_PAGE_ARMY;
+        for (k = 0; RS_Hud_PanelRow(slot, RS_U_DRONE, k) != -1; k++)
+            if (RS_Hud_PanelRow(slot, RS_U_DRONE, k) == up2)
+            {
+                rs_hud_tab[slot][RS_HS_CX] = RS_PREVIEW_X + 40;
+                rs_hud_tab[slot][RS_HS_CY] = RS_PANEL_UP_Y + k * RS_LINE_H + 3;
+            }
+        RS_Hud_SetOpen(slot, 1);
+        // The click on that row, after opening (which clears the status note): refused while sold.
+        if (GetCVar("rs_duel_a") != 1) rs_hud_tab[slot][RS_HS_NOTE] = RS_UnitUp_Buy(slot, up2);
+        return;
+    }
+    RS_Buy(slot, RS_U_DRONE, 7);
+    e = RS_UnitUp_Buy(slot, up2);
+    if (RS_Log_On())
+        Log(s:"RSLOG field-test unitup ", s:rs_unitup_name[up1], s:" no-drone=", d:a, s:" placed=", d:b, s:" | drone sold: ", s:rs_unitup_name[up1],
+            s:" kept=", d:rs_unitup[slot][up1], s:" ", s:rs_unitup_name[up2], s:"=", d:d, s:" | placed again: ", s:rs_unitup_name[up2], s:"=", d:e,
+            s:" (", d:RS_BUY_OK, s:" ok, ", d:RS_BUY_NOUNIT, s:" place one)");
+    RS_Sell(slot, 7);
+    a = RS_Research_Buy(slot, RS_AB_MISSILE_BARRAGE);
+    RS_Buy(slot, RS_U_CYCLOID, 7);
+    b = RS_Research_Buy(slot, RS_AB_MISSILE_BARRAGE);
+    RS_Sell(slot, 7);
+    if (RS_Log_On())
+        Log(s:"RSLOG field-test research ", s:rs_ability_upgrade[RS_AB_MISSILE_BARRAGE], s:" no-cycloid=", d:a, s:" placed=", d:b,
+            s:" | cycloid sold: kept=", d:rs_research[slot][RS_AB_MISSILE_BARRAGE], s:" again=", d:RS_Research_Buy(slot, RS_AB_MISSILE_BARRAGE),
+            s:" value=", d:RS_Field_Value(slot, -1, RS_AB_MISSILE_BARRAGE));
+    for (k = 0; RS_Morph_At(RS_U_PIGCOP, k) >= 0; k++)
+        if (rs_unitup_tab[RS_Morph_At(RS_U_PIGCOP, k)][RS_UU_INTO] == RS_U_TANK) tank = RS_Morph_At(RS_U_PIGCOP, k);
+    RS_Buy(slot, RS_U_PIGCOP, 7);
+    a = RS_Research_Buy(slot, RS_AB_SIEGE_MORTAR);
+    d = RS_Morph(slot, 7, tank);
+    b = RS_Research_Buy(slot, RS_AB_SIEGE_MORTAR);
+    if (RS_Log_On())
+        Log(s:"RSLOG field-test morph ", s:rs_ability_name[RS_AB_SIEGE_MORTAR], s:" pigcop-only=", d:a, s:" morph=", d:d,
+            s:" riot-tank-cell=", d:b, s:" board 7=", s:rs_unit_name[rs_form[slot][7]]);
+    RS_Sell(slot, 7);
+    rs_slot_cmd[slot] = RS_CMD_SPIDER;
+    a = RS_Research_Buy(slot, RS_AB_BURROW_CHARGE);
+    RS_Buy(slot, RS_U_DEMON, 7);
+    b = RS_Research_Buy(slot, RS_AB_BURROW_CHARGE);
+    if (RS_Log_On())
+    {
+        Log(s:"RSLOG field-test research ", s:rs_ability_name[RS_AB_BURROW_CHARGE], s:" no-demon=", d:a, s:" placed=", d:b);
+        Log(s:"RSLOG field-test done gold=", d:rs_gold[slot]);
+    }
+}
+
+// Test scenes 35 and 37: the slot's next `count` spawns (its wave after the morph), each with the board
+// column it spawned from (its Y offset from the gate, RS_Unit_Spawn), read the tic it appears.
+script "RS_Morph_Watch" (int slot, int first, int count)
+{
+    int tid, col, gate = RS_Slot_Gate(slot), waits;
+    for (waits = 0; waits < 120 * 35 && rs_slot_tid_next[slot] - first < count; waits++) Delay(1);
+    for (tid = first; tid < first + count && tid < rs_slot_tid_next[slot]; tid++)
+    {
+        col = (((GetActorY(tid) - GetActorY(gate)) >> 16) * 2 / RS_COL_SPACING + RS_GRID_COLS - 1) / 2;
+        if (RS_Log_On()) Log(s:"RSLOG morph-test wave spawn slot=", d:slot, s:" column=", d:col, s:" unit=", s:rs_unit_name[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]],
+            s:" class=", s:GetActorClass(tid), s:" t=", d:Timer() / 35);
+    }
+}
+
+// Test scene 23 loadout of one side (slot): research levels, one decimal digit per upgrade
+// kind with the last digit kind 0 (rs_test_up_red 1000 = Ground Armor 1); a unit upgrade
+// (n > 0: index n - 1; RS_DUEL_ALL_UPS: every non-variant upgrade that covers the unit; a
+// negative value would not survive the command line, which reads "-1" as a switch);
+// research = 1: every ability researched. Returns the unit the side spawns as (its variant).
+#define RS_DUEL_ALL_UPS 999
+function int RS_Duel_Loadout (int slot, int unit, int levels, int unitup, int research)
+{
+    int k;
+    for (k = 0; k < RS_UPGRADES; k++) { rs_up[slot][k] = RS_Min(RS_Up_Levels(k), levels % 10); levels /= 10; }
+    if (unitup > 0 && unitup <= RS_UNITUP_COUNT) rs_unitup[slot][unitup - 1] = 1;
+    for (k = 0; k < RS_UNITUP_COUNT && unitup == RS_DUEL_ALL_UPS; k++)
+    {
+        if (rs_unitup_tab[k][RS_UU_INTO] < 0 && rs_unitup_covers[k * RS_UNIT_COUNT + unit]) rs_unitup[slot][k] = 1;
+    }
+    if (research) for (k = 0; k < RS_ABILITY_COUNT; k++) rs_research[slot][k] = 1;
+    // A morph of the unit (u:riot_tank) fields what it makes, as a morphed cell would.
+    if (unitup > 0 && unitup <= RS_UNITUP_COUNT)
+    {
+        if (rs_unitup_tab[unitup - 1][RS_UU_MORPH] && rs_unitup_tab[unitup - 1][RS_UU_UNIT] == unit) return rs_unitup_tab[unitup - 1][RS_UU_INTO];
+    }
+    return RS_Unit_Variant(slot, unit);
+}
+
+// Scene 23 with a unique hero (Phobos) as a side's unit: the side's gold fields a squad
+// instead of copies: `first` once, then one of each other hero of its commander that the gold
+// left still pays, lap after lap until it pays for none; tanks in the front row. unitup
+// RS_DUEL_ALL_UPS gives each fielded hero its upgrades. With the hero's own price as the gold
+// it stands alone. Any other hero as the unit is an ordinary duel: copies of it.
+function void RS_Duel_Squad (int slot, int first, int gold, int unitup)
+{
+    int u, k, n = 0, nf = 0, nb = 0, cell, bought = 1, lap = 0;
+    while (bought)
+    {
+        bought = 0;
+        for (u = 0; u < RS_UNIT_COUNT; u++)
+        {
+            // Lap 0 is the unique hero alone; every later lap adds one of each other hero.
+            if (!lap && u != first) continue;
+            if (lap && (rs_unit_tab[u][RS_UT_LIMIT] & RS_UL_UNIQUE)) continue;
+            if (!(rs_unit_tab[u][RS_UT_LIMIT] & RS_UL_HERO)) continue;
+            if (!RS_Unit_Buyable(slot, u)) continue;
+            if (lap && rs_unit_tab[u][RS_UT_COST] > gold) continue;
+            gold -= rs_unit_tab[u][RS_UT_COST];
+            for (k = 0; k < RS_UNITUP_COUNT && unitup == RS_DUEL_ALL_UPS; k++)
+            {
+                if (rs_unitup_tab[k][RS_UU_INTO] < 0 && rs_unitup_covers[k * RS_UNIT_COUNT + u]) rs_unitup[slot][k] = 1;
+            }
+            if (rs_unit_tab[u][RS_UT_FRONT]) { cell = 3 + nf % 8; nf++; }
+            else { cell = RS_GRID_COLS * (1 + nb / 8) + 3 + nb % 8; nb++; }
+            RS_Unit_Spawn(slot, u, cell, RS_Goal(RS_Slot_Team(slot)));
+            n++;
+            bought = 1;
+        }
+        lap++;
+    }
+    if (RS_Log_On()) Log(s:"RSLOG duel-squad slot=", d:slot, s:" heroes=", d:n, s:" gold left=", d:gold);
+}
+
+function void RS_Test_Scene (int pn, int slot, int scene)
+{
+    int tid = RS_TID_COMMANDER + pn, i, u, n, sp, s;
+    int x = GetActorX(tid) + 320.0, y = GetActorY(tid), z = GetActorFloorZ(tid);
+    if (scene == RS_SCENE_MORPH_TROOP)
+    {
+        int m_c, m_k, m_up, m_before;
+        rs_slot_player[slot] = RS_MORPH_TEST_OWNER;
+        rs_slot_cmd[slot] = RS_CMD_QUEEN;
+        for (m_c = 0; m_c < RS_CELLS; m_c++) RS_Sell(slot, m_c);
+        rs_tier[slot] = 2;
+        rs_gold[slot] = 1000;
+        for (m_c = 5; m_c <= 8; m_c++) RS_Buy(slot, RS_U_TROOPER, m_c);
+        for (m_k = 0; m_k < 2 && RS_Morph_At(RS_U_TROOPER, m_k) >= 0; m_k++)
+        {
+            m_up = RS_Morph_At(RS_U_TROOPER, m_k);
+            m_c = 6 + m_k;
+            m_before = rs_gold[slot];
+            int m_result = RS_Morph(slot, m_c, m_up);
+            if (RS_Log_On()) Log(s:"RSLOG morph-test trooper cell=", d:m_c, s:" ", s:rs_unitup_name[m_up], s:" result=", d:m_result,
+                s:" gold ", d:m_before, s:" -> ", d:rs_gold[slot], s:" taken=", d:m_before - rs_gold[slot],
+                s:" expected=", d:rs_unit_tab[rs_unitup_tab[m_up][RS_UU_INTO]][RS_UT_COST] - rs_unit_tab[RS_U_TROOPER][RS_UT_COST],
+                s:" research_offers=", d:RS_UnitUp_Allowed(slot, m_up));
+        }
+        for (m_up = 0; m_up < RS_UNITUP_COUNT; m_up++)
+        {
+            if (rs_unitup_tab[m_up][RS_UU_UNIT] != RS_U_TROOPER || rs_unitup_tab[m_up][RS_UU_INTO] < 0 || rs_unitup_tab[m_up][RS_UU_MORPH]) continue;
+            m_before = rs_gold[slot];
+            m_c = RS_UnitUp_Buy(slot, m_up);
+            if (RS_Log_On()) Log(s:"RSLOG morph-test trooper upgrade ", s:rs_unitup_name[m_up], s:" result=", d:m_c,
+                s:" gold ", d:m_before, s:" -> ", d:rs_gold[slot], s:" taken=", d:m_before - rs_gold[slot], s:" price=", d:rs_unitup_tab[m_up][RS_UU_COST]);
+        }
+        if (RS_Log_On()) Log(s:"RSLOG morph-test board 5=", s:rs_unit_name[rs_form[slot][5]], s:" 6=", s:rs_unit_name[rs_form[slot][6]],
+            s:" 7=", s:rs_unit_name[rs_form[slot][7]], s:" 8=", s:rs_unit_name[rs_form[slot][8]],
+            s:" | plain Troopers spawn as ", s:rs_unit_name[RS_Unit_Variant(slot, RS_U_TROOPER)]);
+        ACS_NamedExecuteAlways("RS_Morph_Watch", 0, slot, rs_slot_tid_next[slot], 4);
+        return;
+    }
+    if (scene == RS_SCENE_FIELD || scene == RS_SCENE_FIELD_MENU)
+    {
+        RS_Test_Field(slot, scene == RS_SCENE_FIELD);
+        return;
+    }
+    if (scene == RS_SCENE_MORPH || scene == RS_SCENE_MORPH_MENU)
+    {
+        RS_Test_Morph(slot, scene == RS_SCENE_MORPH);
+        return;
+    }
+    if (scene == RS_SCENE_HEROES || scene == RS_SCENE_HEROES_MENU)
+    {
+        RS_Test_Heroes(slot, scene == RS_SCENE_HEROES);
+        return;
+    }
+    if (scene == 3)
+    {
+        // Mid-lane, red units left and blue right, 360 units ahead, seen from slightly above.
+        // They are frozen (speed 0) so they stay in frame while their bars spawn; the ENTER
+        // script then makes them dormant (RS_Scene_Freeze).
+        x = RS_SCENE_CAMERA_X + 360.0;
+        y = 0;
+        SetActorPosition(tid, RS_SCENE_CAMERA_X, y, z + 64.0, 0);
+        SetActorAngle(tid, 0);
+        SetActorPitch(tid, 0.04);
+        for (i = 0; i < 3; i++)
+        {
+            u = RS_Scene_Unit(0, RS_U_IMP + i, i, x, y + 64.0 + i * 80.0, z, 0);
+            if (u) { SetActorProperty(u, APROP_Speed, 0); Thing_Damage2(u, 10 + i * 15, "None"); }
+            u = RS_Scene_Unit(3, RS_U_IMP + i, i, x, y - 64.0 - i * 80.0, z, 0);
+            if (u) { SetActorProperty(u, APROP_Speed, 0); Thing_Damage2(u, 10 + i * 15, "None"); }
+        }
+        RS_Gold_Popup(x - 64.0, y, z + 72.0, rs_unit_tab[RS_U_CYBERDEMON][RS_UT_BOUNTY_FRAME]);
+        return;
+    }
+    if (scene >= RS_SCENE_LINEUP_FIRST && scene < RS_SCENE_LINEUP_FIRST + RS_SCENE_LINEUPS)
+    {
+        s = scene - RS_SCENE_LINEUP_FIRST;
+        sp = rs_scene_spacing[s];
+        for (n = 0; n < RS_SCENE_LINEUP_MAX; n++) { if (rs_scene_lineup[s][n] < 0) break; }
+        // The camera stands back far enough to fit 2n sprites; +y is screen left, so red is left of blue.
+        // Mid-lane, clear of both bases.
+        y = 0;
+        x = RS_SCENE_CAMERA_X + (n * sp + 96) * 1.0;
+        SetActorPosition(tid, RS_SCENE_CAMERA_X, y, z + 24.0, 0);
+        SetActorAngle(tid, 0);
+        SetActorPitch(tid, 0);
+        for (i = 0; i < n; i++)
+        {
+            int yr = y + ((2 * n - 1) * sp / 2 - (2 * i) * sp) * 1.0;
+            RS_Scene_Unit(0, rs_scene_lineup[s][i], i, x, yr, z, 1);
+            RS_Scene_Unit(3, rs_scene_lineup[s][i], i, x, yr - sp * 1.0, z, 1);
+        }
+        return;
+    }
+    if (scene == RS_SCENE_BASTION_DEATH)
+    {
+        // Mid-lane, looking along it at the spot where RS_Scene_BastionDeath keeps raising and
+        // killing a Red Bastion, so a screenshot lands somewhere in its death effect.
+        SetActorPosition(tid, RS_SCENE_CAMERA_X, 160.0, z + 48.0, 0);
+        SetActorAngle(tid, 0);
+        SetActorPitch(tid, -0.02);
+        ACS_NamedExecuteAlways("RS_Scene_BastionDeath", 0, z);
+        return;
+    }
+    if (scene == RS_SCENE_CORE_DEATH)
+    {
+        // Mid-lane, looking along it at the two COREs RS_Scene_CoreDeath keeps raising and killing
+        // (they stand at x -80, y +-180). rs_duel_a picks another view, to check the field draws
+        // over the gem from every side (RS_CoreField_Aim): 1 from behind and to the side,
+        // 2 from above, 3 a ChangeCamera camera high to the side like the spectator's.
+        int view = GetCVar("rs_duel_a"), cam;
+        if (view == 1)      { SetActorPosition(tid, 440.0, -500.0, z + 96.0, 0); SetActorAngle(tid, 0.378); SetActorPitch(tid, 0); }
+        else if (view == 2) { SetActorPosition(tid, -460.0, 0, z + 500.0, 0); SetActorAngle(tid, 0); SetActorPitch(tid, 0.13); }
+        else
+        {
+            SetActorPosition(tid, RS_SCENE_CAMERA_X, 0, z + 64.0, 0);
+            SetActorAngle(tid, 0);
+            SetActorPitch(tid, -0.02);
+        }
+        if (view == 3)
+        {
+            cam = UniqueTID();
+            if (Spawn("MapSpot", -780.0, -500.0, z + 520.0, cam, 0))
+            {
+                SetActorAngle(cam, 0.099);
+                SetActorPitch(cam, 0.07);
+                ChangeCamera(cam, 1, 0);
+            }
+        }
+        ACS_NamedExecuteAlways("RS_Scene_CoreDeath", 0, z);
+        return;
+    }
+    if (scene == RS_SCENE_BUILDINGS)
+    {
+        // From in front of the Red Bastion and off to the side, looking back at it and the
+        // Citadel behind it. A blue Zombieman (made its target with Thing_Hate) wakes the Bastion (buildings spawn
+        // their bar in See, once damaged).
+        x = GetActorX(RS_Tid_Bas(RS_TEAM_RED));
+        y = GetActorY(RS_Tid_Bas(RS_TEAM_RED));
+        z = GetActorFloorZ(RS_Tid_Bas(RS_TEAM_RED));
+        SetActorPosition(tid, x + 640.0, y + 260.0, z + 96.0, 0);
+        SetActorAngle(tid, 0.5);
+        SetActorPitch(tid, 0);
+        u = RS_Scene_Unit(3, RS_U_ZOMBIEMAN, 0, x + 400.0, y + 64.0, z, 0);
+        if (u) Thing_Hate(RS_Tid_Bas(RS_TEAM_RED), u, 0);
+        return;
+    }
+    if (scene >= RS_SCENE_HERETIC_ROW && scene < RS_SCENE_HERETIC_ROW + RS_SCENE_HERETIC_ROWS)
+    {
+        RS_Scene_Pairs(tid, scene - RS_SCENE_HERETIC_ROW);
+        return;
+    }
+    if (scene >= RS_SCENE_QUAKE_ROW && scene < RS_SCENE_QUAKE_ROW + RS_SCENE_QUAKE_ROWS)
+    {
+        RS_Scene_Pairs(tid, RS_SCENE_HERETIC_ROWS + scene - RS_SCENE_QUAKE_ROW);
+        return;
+    }
+    if (scene >= RS_SCENE_HEXEN_ROW && scene < RS_SCENE_HEXEN_ROW + RS_SCENE_HEXEN_ROWS)
+    {
+        RS_Scene_Pairs(tid, RS_SCENE_HERETIC_ROWS + RS_SCENE_QUAKE_ROWS + scene - RS_SCENE_HEXEN_ROW);
+        return;
+    }
+    if (scene >= RS_SCENE_COMPARE && scene < RS_SCENE_COMPARE + RS_SCENE_COMPARES)
+    {
+        RS_Scene_Review(tid, scene - RS_SCENE_COMPARE);
+        return;
+    }
+    if (scene == RS_SCENE_HERETIC_LIVE)
+    {
+        // Live check of the Heretic heavies: Blue (slot 3) gets the tier 3-5 units through the
+        // normal spawn path (D'Sparil rises from his serpent, then summons Disciples), Red
+        // (slot 0) a Cyberdemon, a Baron and a Mancubus.
+        n = 0;
+        for (i = RS_U_DISCIPLE; i <= RS_U_MAULOTAUR; i++)
+        {
+            if (i == RS_U_DSPARILRIDER) continue;
+            RS_Unit_Spawn(3, i, n, RS_Goal(RS_TEAM_BLUE));
+            n++;
+        }
+        RS_Unit_Spawn(0, RS_U_CYBERDEMON, 0, RS_Goal(RS_TEAM_RED));
+        RS_Unit_Spawn(0, RS_U_BARON, 2, RS_Goal(RS_TEAM_RED));
+        RS_Unit_Spawn(0, RS_U_MANCUBUS, 4, RS_Goal(RS_TEAM_RED));
+        if (RS_Log_On()) Log(s:"RSLOG test-scene 16 spawned");
+        return;
+    }
+    if (scene == RS_SCENE_DUEL || scene == RS_SCENE_LOOK)
+    {
+        // Cost-equal duel (balance check): as many of each unit as rs_duel_gold buys, at least
+        // one. RS_Clash_Watch logs both sides.
+        // Each side's loadout (RS_Duel_Loadout) applies at spawn, as in a match. A variant
+        // upgrade changes the unit itself, exactly as a formation spawn does.
+        int da = RS_Duel_Loadout(2, GetCVar("rs_duel_a"), GetCVar("rs_test_up_red"), GetCVar("rs_test_unitup"), GetCVar("rs_test_research"));
+        int db = RS_Duel_Loadout(5, GetCVar("rs_duel_b"), GetCVar("rs_test_up_blue"), GetCVar("rs_test_unitup_blue"), GetCVar("rs_test_research_blue"));
+        // rs_lob_range: lob aim measurement instead (rs_lob.acs RS_Lob_Scene).
+        if (GetCVar("rs_lob_range") > 0) { RS_Lob_Scene(da, db); return; }
+        // Interleaved, the side that spawns first alternating, like a wave (RS_Main: spawn order
+        // is the engine's tic order).
+        // A duel fields units of any tier: both seats count as fully teched (cloak works from tier 2, rs_cloak.acs).
+        rs_tier[2] = RS_TIER_MAX;
+        rs_tier[5] = RS_TIER_MAX;
+        int gold = GetCVar("rs_duel_gold"), gold_red = GetCVar("rs_duel_gold_red");
+        if (gold_red <= 0) gold_red = gold;   // rs_duel_gold_red: Red pays for an upgrade out of its army
+        int na = RS_Max(1, gold_red / rs_unit_tab[da][RS_UT_COST]), nb = RS_Max(1, gold / rs_unit_tab[db][RS_UT_COST]);
+        // A unique hero's side is its squad, not copies of it (RS_Duel_Squad).
+        if (rs_unit_tab[da][RS_UT_LIMIT] & RS_UL_UNIQUE) { RS_Duel_Squad(2, da, gold_red, GetCVar("rs_test_unitup")); na = 0; }
+        if (rs_unit_tab[db][RS_UT_LIMIT] & RS_UL_UNIQUE) { RS_Duel_Squad(5, db, gold, GetCVar("rs_test_unitup_blue")); nb = 0; }
+        for (i = 0; i < RS_Max(na, nb); i++)
+        {
+            if (i % 2 && i < nb) RS_Unit_Spawn(5, db, i, RS_Goal(RS_TEAM_BLUE));
+            if (i < na) RS_Unit_Spawn(2, da, i, RS_Goal(RS_TEAM_RED));
+            if (!(i % 2) && i < nb) RS_Unit_Spawn(5, db, i, RS_Goal(RS_TEAM_BLUE));
+        }
+        // rs_duel_lead: each side also fields one leader in the middle of its second row, Blue's
+        // without its aura (RS_TestNoAura: Macil's Front Command measured on / off, rs_front.acs).
+        int lead = GetCVar("rs_duel_lead");
+        if (lead >= 0 && lead < RS_UNIT_COUNT)
+        {
+            RS_Unit_Spawn(2, lead, RS_GRID_COLS + RS_GRID_COLS / 2, RS_Goal(RS_TEAM_RED));
+            u = rs_slot_tid_next[5];
+            RS_Unit_Spawn(5, lead, RS_GRID_COLS + RS_GRID_COLS / 2, RS_Goal(RS_TEAM_BLUE));
+            GiveActorInventory(u, "RS_TestNoAura", 1);
+        }
+        // rs_duel_hero: Red alone also fields this hero (unit index + 1) in the middle of its
+        // second row: the Maulotaur Highlord with an army around him against plain units.
+        lead = GetCVar("rs_duel_hero") - 1;
+        if (lead >= 0 && lead < RS_UNIT_COUNT) RS_Unit_Spawn(2, lead, RS_GRID_COLS + RS_GRID_COLS / 2, RS_Goal(RS_TEAM_RED));
+        ACS_NamedExecuteAlways("RS_Duel_Watch", 0);
+        if (GetCVar("rs_test_cam_unit") > 0) ACS_NamedExecuteAlways("RS_Unit_Cam", 0, GetCVar("rs_test_cam_unit") - 1);
+        if (RS_Log_On()) Log(s:"RSLOG test-scene 23 ", s:rs_unit_name[da], s:" vs ", s:rs_unit_name[db],
+            s:" | red up=", d:GetCVar("rs_test_up_red"), s:" uu=", d:GetCVar("rs_test_unitup"), s:" res=", d:GetCVar("rs_test_research"),
+            s:" | blue up=", d:GetCVar("rs_test_up_blue"), s:" uu=", d:GetCVar("rs_test_unitup_blue"), s:" res=", d:GetCVar("rs_test_research_blue"));
+        return;
+    }
+    if (scene == RS_SCENE_SIEGE)
+    {
+        n = RS_Duel_Loadout(0, GetCVar("rs_duel_a"), GetCVar("rs_test_up_red"), GetCVar("rs_test_unitup"), GetCVar("rs_test_research"));
+        for (i = 0; i < RS_Max(1, GetCVar("rs_siege_gold") / rs_unit_tab[n][RS_UT_COST]) && i < RS_CELLS; i++)
+        {
+            u = rs_slot_tid_next[0];
+            RS_Unit_Spawn(0, n, i, RS_GOAL_LANE);
+            SetActorPosition(u, GetActorX(u) + RS_SIEGE_ADVANCE * 1.0, GetActorY(u), GetActorZ(u), 0);
+        }
+        ACS_NamedExecuteAlways("RS_Siege_Watch", 0, i);
+        if (RS_Log_On()) Log(s:"RSLOG test-scene 30 ", d:i, s:" x ", s:rs_unit_name[n], s:" (", d:i * rs_unit_tab[n][RS_UT_COST], s:"g) up=", d:GetCVar("rs_test_up_red"));
+        return;
+    }
+    if (scene == RS_SCENE_CLASH)
+    {
+        // Idle check: identical armies for Red 3 (slot 2) and Blue 3 (slot 5). RS_Clash_Watch
+        // logs each side's living units and summed health, so the damage rate per second can
+        // be compared before and after a fight-AI change.
+        // Interleaved, the side that spawns first alternating (spawn order is tic order, RS_Main).
+        for (n = 0; n < 28; n++)
+        {
+            u = RS_U_REVENANT;
+            if (n < 24) u = RS_U_DEMON;
+            if (n < 18) u = RS_U_SHOTGUNGUY;
+            if (n < 10) u = RS_U_IMP;
+            for (i = 0; i < 2; i++)
+            {
+                s = (n + i) % 2;
+                RS_Unit_Spawn(2 + 3 * s, u, n, RS_Goal(s));
+            }
+        }
+        ACS_NamedExecuteAlways("RS_Clash_Watch", 0);
+        if (RS_Log_On()) Log(s:"RSLOG test-scene 22 spawned");
+        return;
+    }
+    if (scene == RS_SCENE_PAD)
+    {
+        for (i = 0; i < RS_CELLS; i++) RS_Unit_Spawn(4, RS_U_IMP, i, RS_Slot_Gate(4));
+        ACS_NamedExecuteAlways("RS_Pad_Wave", 0);
+        return;
+    }
+    if (scene == RS_SCENE_CROWD)
+    {
+        for (i = 0; i < 2 * RS_GRID_COLS + 8; i++) RS_Unit_Spawn(5, RS_U_IMP, i + (i >= 2 * RS_GRID_COLS) * 3, RS_GOAL_LANE);
+        for (i = 0; i < 4; i++)
+        {
+            RS_Unit_Spawn(5, RS_U_HELLKNIGHT, 3 * RS_GRID_COLS + 1 + 3 * i, RS_GOAL_LANE);
+            RS_Unit_Spawn(5, RS_U_REVENANT, 5 * RS_GRID_COLS + 2 + 3 * i, RS_GOAL_LANE);
+        }
+        for (i = 0; i < 5; i++) RS_Unit_Spawn(5, RS_U_ARACHNOTRON, 4 * RS_GRID_COLS + 3 * i, RS_GOAL_LANE);
+        for (i = 0; i < 12 && GetCVar("rs_duel_a") == 1; i++) RS_Unit_Spawn(2, RS_U_IMP, 1 + i, RS_GOAL_LANE);
+        for (i = 0; i < 4 && GetCVar("rs_duel_a") == 1; i++)
+        {
+            RS_Unit_Spawn(2, RS_U_HELLKNIGHT, RS_GRID_COLS + 2 + 3 * i, RS_GOAL_LANE);
+            RS_Unit_Spawn(2, RS_U_CHAINGUNNER, 2 * RS_GRID_COLS + 2 + 3 * i, RS_GOAL_LANE);
+        }
+        ACS_NamedExecuteAlways("RS_Crowd_Watch", 0);
+        if (RS_Log_On()) Log(s:"RSLOG test-scene 33 spawned defenders=", d:GetCVar("rs_duel_a"));
+        return;
+    }
+    if (scene == RS_SCENE_BLINK)
+    {
+        rs_research[0][RS_AB_BLINK] = 1;
+        rs_research[1][RS_AB_BLINK] = 0;
+        for (i = 0; i < 4; i++)
+        {
+            RS_Unit_Spawn(0, RS_U_ARACHNOTRON, 2 + i, RS_Goal(RS_TEAM_RED));
+            RS_Unit_Spawn(1, RS_U_ARACHNOTRON, 8 + i, RS_Goal(RS_TEAM_RED));
+        }
+        for (i = 0; i < 14; i++) RS_Unit_Spawn(3, RS_U_IMP, i, RS_Goal(RS_TEAM_BLUE));
+        for (i = 0; i < 8; i++) RS_Unit_Spawn(3, RS_U_CHAINGUNNER, 14 + i, RS_Goal(RS_TEAM_BLUE));
+        ACS_NamedExecuteAlways("RS_Blink_Watch", 0);
+        if (RS_Log_On()) Log(s:"RSLOG test-scene 19 spawned");
+        return;
+    }
+    if (scene == RS_SCENE_CHEX_STRIFE)
+    {
+        // Live check of the Chex and Strife units the AI rarely reaches, through the normal
+        // spawn path: Red (slot 0) every Chex unit of tier 2-5 plus three Doom heavies, Blue (slot 3) every Strife
+        // unit of tier 2-5 (the Entity splits into three sub-entities when it dies).
+        n = 0;
+        for (i = RS_U_LARVA; i <= RS_U_FLEMBOMINATION; i++) RS_Unit_Spawn(0, i, n++, RS_Goal(RS_TEAM_RED));
+        // Doom heavies too, so the Strife bosses die and their custom deaths run (the Entity splits).
+        RS_Unit_Spawn(0, RS_U_CYBERDEMON, n++, RS_Goal(RS_TEAM_RED));
+        RS_Unit_Spawn(0, RS_U_BARON, n++, RS_Goal(RS_TEAM_RED));
+        RS_Unit_Spawn(0, RS_U_MANCUBUS, n++, RS_Goal(RS_TEAM_RED));
+        n = 0;
+        for (i = RS_U_STALKER; i <= RS_U_ENTITY; i++) RS_Unit_Spawn(3, i, n++, RS_Goal(RS_TEAM_BLUE));
+        if (RS_Log_On()) Log(s:"RSLOG test-scene 18 spawned");
+        return;
+    }
+    if (scene == RS_SCENE_DUKE_LIVE)
+    {
+        for (i = RS_U_ASSAULTCMDR; i <= RS_U_QUEEN; i++) RS_Unit_Spawn(3, i, i - RS_U_ASSAULTCMDR, RS_Goal(RS_TEAM_BLUE));
+        RS_Unit_Spawn(0, RS_U_CYBERDEMON, 0, RS_Goal(RS_TEAM_RED));
+        RS_Unit_Spawn(0, RS_U_BARON, 2, RS_Goal(RS_TEAM_RED));
+        if (RS_Log_On()) Log(s:"RSLOG test-scene 12 spawned");
+        return;
+    }
+    if (scene == RS_SCENE_DUKE_ROW || scene == RS_SCENE_DUKE_HEAVY)
+    {
+        // A row of Duke units facing the camera. 10: troops and aliens in their own colours
+        // (checks the extracted art); 11: heavies and bosses in Blue's tint, damaged (bars).
+        int first = RS_U_TROOPER, last = RS_U_OCTABRAIN, gap = 96.0, dist = 520.0, lift = 120.0;   // n: declared by the lineup scenes above
+        if (scene == RS_SCENE_DUKE_HEAVY) { first = RS_U_ASSAULTCMDR; last = RS_U_QUEEN; gap = 176.0; dist = 860.0; lift = 180.0; }
+        n = last - first + 1;
+        // The single-player start hugs the lane wall: view from the lane's centre line instead.
+        int rz = GetActorFloorZ(tid);
+        SetActorPosition(tid, GetActorX(tid), 0, rz + lift, 0);
+        int rx = GetActorX(tid) + dist, ry = 0;
+        SetActorAngle(tid, 0);
+        SetActorPitch(tid, 0.03);
+        for (i = 0; i < n; i++)
+        {
+            u = RS_TID_UNIT_BASE + 3 * RS_TID_SLOT_SPAN + RS_TID_SLOT_SPAN - 1 - i;
+            Spawn(RS_Unit_Class(RS_TEAM_BLUE, first + i), rx, ry + (2 * i - (n - 1)) * gap / 2, rz, u, 128);
+            // Friendly monsters with no target walk to the player: freeze them (10) or stop
+            // their legs but keep them thinking, so bars refresh (11).
+            if (scene == RS_SCENE_DUKE_ROW) Thing_Deactivate(u);
+            if (scene == RS_SCENE_DUKE_HEAVY)
+            {
+                SetActorProperty(u, APROP_Speed, 0);
+                Thing_SetTranslation(u, RS_Tint_Trans(3, rs_unit_tab[first + i][RS_UT_TINT]));
+                Thing_Damage2(u, GetActorProperty(u, APROP_Health) * (i + 2) / 10, "None");
+            }
+        }
+        return;
+    }
+    rs_tier[slot] = 3;
+    rs_geyser[slot][0] = 2;
+    rs_up[slot][RS_UP_RANGED] = 1;
+    // Select the first unit with an ability (its panel row shows the RSAB icon), else row 2.
+    int sel_row = 2, sel_r, sel_k;
+    for (sel_r = RS_Hud_UnitCount(slot) - 1; sel_r >= 0; sel_r--)
+        for (sel_k = 0; RS_Hud_PanelRow(slot, RS_Hud_UnitAt(slot, sel_r), sel_k) != -1; sel_k++)
+            if (RS_Hud_PanelRow(slot, RS_Hud_UnitAt(slot, sel_r), sel_k) < -1) sel_row = sel_r;
+    // rs_test_sel = unit index + 1: select that unit instead (its own ability icon in the shot).
+    for (sel_r = 0; sel_r < RS_Hud_UnitCount(slot); sel_r++)
+        if (RS_Hud_UnitAt(slot, sel_r) == GetCVar("rs_test_sel") - 1) sel_row = sel_r;
+    rs_hud_tab[slot][RS_HS_SEL] = RS_Hud_UnitAt(slot, sel_row);
+    RS_Buy(slot, rs_hud_tab[slot][RS_HS_SEL], 1);
+    rs_hud_tab[slot][RS_HS_PAGE] = RS_PAGE_ARMY;
+    if (scene == RS_SCENE_TIMERS)
+    {
+        rs_tier[slot] = 1;
+        rs_gold[slot] = 1000;
+        RS_Tier_Buy(slot);
+        RS_Geyser_Upgrade(slot, 0);
+        RS_Geyser_Upgrade(slot, 1);
+        // Stretched so the bars are still part-filled when the screenshot is taken (load time varies).
+        for (int g = 0; g < RS_GEYSERS; g++)
+        {
+            rs_gas_len[slot][g] *= 6;
+            rs_gas_left[slot][g] = rs_gas_len[slot][g] * (2 + g) / 4;
+        }
+        rs_tier_research[slot] = RS_TIER_RESEARCH_SECONDS * 35 * 3 / 4;
+    }
+    if (scene == 2) rs_hud_tab[slot][RS_HS_PAGE] = RS_PAGE_RESEARCH;
+    rs_hud_tab[slot][RS_HS_CX] = RS_LEFT_X + 40;
+    rs_hud_tab[slot][RS_HS_CY] = RS_UNIT_Y + sel_row * RS_UNIT_H + RS_UNIT_H / 2;   // over the selected unit: the panel shows its upgrades and ability
+    if (scene == 2) { rs_hud_tab[slot][RS_HS_CX] = RS_LEFT_X + 40; rs_hud_tab[slot][RS_HS_CY] = RS_Hud_UpRowY(0) + 6; }
+    // rs_test_sel: hover the selected unit's ability row instead (the status line shows its detail).
+    if (GetCVar("rs_test_sel") > 0 && scene == 1)
+        for (sel_k = 0; RS_Hud_PanelRow(slot, rs_hud_tab[slot][RS_HS_SEL], sel_k) != -1; sel_k++)
+            if (RS_Hud_PanelRow(slot, rs_hud_tab[slot][RS_HS_SEL], sel_k) < -1)
+            {
+                rs_hud_tab[slot][RS_HS_CX] = RS_PREVIEW_X + 40;
+                rs_hud_tab[slot][RS_HS_CY] = RS_PANEL_UP_Y + sel_k * RS_LINE_H + 3;
+            }
+    if (scene == RS_SCENE_FORM)
+    {
+        // Free gold and the top tier, one of each of the commander's units along the front row,
+        // the second one picked (frame), the cursor over the fourth (second frame).
+        rs_tier[slot] = RS_TIER_MAX;
+        rs_gold[slot] = 100000;
+        rs_hud_tab[slot][RS_HS_SEL] = -1;
+        RS_Sell(slot, 1);
+        int col = 0, k;
+        for (k = 0; k < RS_UNIT_COUNT; k++)
+        {
+            if (!RS_Unit_Buyable(slot, k)) continue;
+            if (RS_Buy(slot, k, col) == RS_BUY_OK) col++;
+        }
+        rs_hud_tab[slot][RS_HS_PICK] = 1;
+        rs_hud_tab[slot][RS_HS_PAGE] = RS_PAGE_FORM;
+        rs_hud_tab[slot][RS_HS_CX] = RS_FORM_X + 3 * RS_CELL_W + 12;
+        rs_hud_tab[slot][RS_HS_CY] = RS_FORM_Y + 12;
+    }
+    RS_Hud_SetOpen(slot, 1);
+}
+
+// Blink A/B watch (scene 19): every 2 s, living Arachnotrons and their summed health for
+// slot 0 (Blink) and slot 1 (none).
+script "RS_Blink_Watch" (void)
+{
+    int k, s, tid, n[2], hp[2];
+    for (k = 0; k < 45; k++)
+    {
+        for (s = 0; s < 2; s++)
+        {
+            n[s] = 0; hp[s] = 0;
+            for (tid = RS_TID_UNIT_BASE + s * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (s + 1) * RS_TID_SLOT_SPAN; tid++)
+            {
+                if (rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT] != RS_U_ARACHNOTRON) continue;
+                if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+                n[s]++;
+                hp[s] += GetActorProperty(tid, APROP_Health);
+            }
+        }
+        if (RS_Log_On()) Log(s:"RSLOG blink-ab t=", d:k * 2, s:" blink n=", d:n[0], s:" hp=", d:hp[0],
+            s:" plain n=", d:n[1], s:" hp=", d:hp[1]);
+        Delay(70);
+    }
+}
+
+// Clash watch (scene 22): every 2 s, living units and summed health of slots 2 and 5.
+script "RS_Clash_Watch" (void)
+{
+    int k, s, tid, n[2], hp[2], xs[2], fight[2];
+    for (k = 0; k < 45; k++)
+    {
+        for (s = 0; s < 2; s++)
+        {
+            n[s] = 0; hp[s] = 0; xs[s] = 0; fight[s] = 0;
+            for (tid = RS_TID_UNIT_BASE + (2 + 3 * s) * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (3 + 3 * s) * RS_TID_SLOT_SPAN; tid++)
+            {
+                if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+                n[s]++;
+                hp[s] += GetActorProperty(tid, APROP_Health);
+                xs[s] += GetActorX(tid) >> 16;
+                if (CheckActorInventory(tid, "RS_InFight")) fight[s]++;
+            }
+            if (n[s]) xs[s] /= n[s];
+        }
+        // x: the side's mean position along the lane; fight: units in their Fight states.
+        if (RS_Log_On()) Log(s:"RSLOG clash t=", d:k * 2, s:" red n=", d:n[0], s:" hp=", d:hp[0], s:" blue n=", d:n[1], s:" hp=", d:hp[1],
+            s:" | x ", d:xs[0], s:" ", d:xs[1], s:" fight ", d:fight[0], s:" ", d:fight[1]);
+        Delay(70);
+    }
+}
+
+// Scene 32: a Red Bastion 640 units ahead of the camera, killed a second after it appears.
+script "RS_Scene_BastionDeath" (int z)
+{
+    int k, b;
+    for (k = 0; k < 60; k++)
+    {
+        b = UniqueTID();
+        if (Spawn("RS_Bastion_Red", RS_SCENE_CAMERA_X + 640.0, 0, z, b, 128))
+        {
+            Delay(35);
+            Thing_Damage2(b, 100000, "None");
+            if (RS_Log_On()) Log(s:"RSLOG bastion-death-scene k=", d:k, s:" alive=", d:ClassifyActor(b) & ACTOR_ALIVE);
+        }
+        Delay(70);
+    }
+}
+
+// Scene 43: a Blue CORE (left) and a Red CORE (right) 520 units ahead of the camera, damaged by a
+// quarter (health bars), then dormant so they stop fighting, killed together 3 s after they appear. Their shields are dropped
+// in the first second (the fields burst and explode, as when a Bastion falls). Logs the
+// fields left 3 s after each death (RSLOG core-death-scene: 0 = every field went with its shield).
+script "RS_Scene_CoreDeath" (int z)
+{
+    int k, b, r;
+    for (k = 0; k < 40; k++)
+    {
+        b = UniqueTID();
+        Spawn("RS_Citadel_Blue", RS_SCENE_CAMERA_X + 520.0, 180.0, z, b, 128);
+        r = UniqueTID();
+        Spawn("RS_Citadel_Red", RS_SCENE_CAMERA_X + 520.0, -180.0, z, r, 128);
+        Delay(1);   // the first tic runs their Spawn chains (the fields); an earlier state change would skip it
+        SetActorState(b, "Unshield");
+        SetActorState(r, "Unshield");
+        Delay(35);
+        Thing_Damage2(b, 10000, "None");   // a quarter off: they wake and show their health bars
+        Thing_Damage2(r, 10000, "None");
+        Thing_Hate(b, r, 0);   // awake (See spawns the bar); each fires one laser before it sleeps
+        Thing_Hate(r, b, 0);
+        Delay(12);   // their bars are up; then they sleep
+        Thing_Deactivate(b);
+        Thing_Deactivate(r);
+        Delay(57);
+        Thing_Activate(b);   // a dormant monster takes no damage
+        Thing_Activate(r);
+        Thing_Damage2(b, 100000, "None");
+        Thing_Damage2(r, 100000, "None");
+        Delay(140);
+        if (RS_Log_On()) Log(s:"RSLOG core-death-scene k=", d:k, s:" alive=", d:(ClassifyActor(b) & ACTOR_ALIVE) + (ClassifyActor(r) & ACTOR_ALIVE),
+            s:" fields=", d:ThingCountName("RS_CoreField_Blue", 0) + ThingCountName("RS_CoreField_Red", 0),
+            s:" bursts=", d:ThingCountName("RS_CoreBurst_Blue", 0) + ThingCountName("RS_CoreBurst_Red", 0));
+        Thing_Remove(b);
+        Thing_Remove(r);
+        Delay(35);
+    }
+}
+
+// Siege watch (scene 30): every 2 s Red's living attackers and their health, and Blue's Bastion
+// and Citadel health; one siege-end line when the attackers are all dead, the Citadel falls,
+// or after RS_SIEGE_SECONDS: "result=held" (attackers dead), "fallen" or "timeout".
+script "RS_Siege_Watch" (int sent)
+{
+    int k, tid, n, hp, bas, cit, bas_t = -1;
+    str result = "timeout";
+    for (k = 0; k <= RS_SIEGE_SECONDS / 2; k++)
+    {
+        n = 0; hp = 0;
+        for (tid = RS_TID_UNIT_BASE; tid < rs_slot_tid_next[0]; tid++)
+        {
+            if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+            n++;
+            hp += GetActorProperty(tid, APROP_Health);
+        }
+        bas = RS_Max(0, GetActorProperty(RS_Tid_Bas(RS_TEAM_BLUE), APROP_Health));
+        cit = RS_Max(0, GetActorProperty(RS_Tid_Cit(RS_TEAM_BLUE), APROP_Health));
+        if (!RS_Building_Alive(RS_Tid_Bas(RS_TEAM_BLUE))) { bas = 0; if (bas_t < 0) bas_t = k * 2; }
+        if (!RS_Building_Alive(RS_Tid_Cit(RS_TEAM_BLUE))) cit = 0;
+        if (RS_Log_On()) Log(s:"RSLOG siege t=", d:k * 2, s:" red n=", d:n, s:" hp=", d:hp, s:" bastion=", d:bas, s:" citadel=", d:cit);
+        if (!cit) { result = "fallen"; break; }
+        if (!n) { result = "held"; break; }
+        Delay(70);
+    }
+    if (RS_Log_On()) Log(s:"RSLOG siege-end result=", s:result, s:" t=", d:RS_Min(k, RS_SIEGE_SECONDS / 2) * 2, s:" sent=", d:sent,
+        s:" left=", d:n, s:" bastion=", d:bas, s:" bastion_fell_t=", d:bas_t, s:" citadel=", d:cit);
+}
+
+script "RS_Pad_Wave" (void)
+{
+    int i, cam = UniqueTID();
+    int gx = GetActorX(RS_Slot_Gate(5)), gy = GetActorY(RS_Slot_Gate(5));
+    if (Spawn("MapSpot", gx - 1300.0, gy - 700.0, GetActorFloorZ(RS_Slot_Gate(5)) + 640.0, cam, 0))
+    {
+        SetActorAngle(cam, VectorAngle(1000.0, 700.0));
+        SetActorPitch(cam, 0.07);
+        ChangeCamera(cam, 1, 0);
+    }
+    Delay(70);
+    for (i = 0; i < 21; i++) RS_Unit_Spawn(5, RS_U_MASTERMIND, (i / 7) * 2 * RS_GRID_COLS + (i % 7) * 2, RS_GOAL_LANE);
+    Delay(35);
+    for (i = 0; i < RS_CELLS; i++) RS_Unit_Spawn(5, RS_U_IMP, i, RS_GOAL_LANE);
+    if (RS_Log_On()) Log(s:"RSLOG test-scene 44 spawned");
+}
+
+#define RS_CROWD_WINDOWS 60
+script "RS_Crowd_Watch" (void)
+{
+    int k, tid, t, d, lo = RS_TID_UNIT_BASE + 5 * RS_TID_SLOT_SPAN, n = 0, f, fired, shots, far, nolos, rush, renemy, rdist;
+    int sy, my = 0, dev, minx, maxx, s_n = 0, s_fired = 0, s_rush = 0, s_shots = 0, t_bas = -1, t_cit = -1;
+    int cam = UniqueTID();
+    if (Spawn("MapSpot", -300.0, -1150.0, GetActorFloorZ(RS_Tid_Bas(RS_TEAM_RED)) + 420.0, cam, 0))
+    {
+        SetActorAngle(cam, 0.39);
+        SetActorPitch(cam, 0.045);
+        ChangeCamera(cam, 1, 0);
+    }
+    for (k = 0; k < RS_CROWD_WINDOWS; k++)
+    {
+        Delay(70);
+        n = 0; f = 0; fired = 0; shots = 0; far = 0; nolos = 0; rush = 0; renemy = 0; rdist = 0; sy = 0; dev = 0; minx = 99999; maxx = -99999;
+        for (tid = lo; tid < rs_slot_tid_next[5]; tid++)
+        {
+            if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+            n++;
+            sy += GetActorY(tid) >> 16;
+        }
+        if (n) my = sy / n;
+        for (tid = lo; tid < rs_slot_tid_next[5]; tid++)
+        {
+            if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+            dev += RS_Abs((GetActorY(tid) >> 16) - my);
+            minx = RS_Min(minx, GetActorX(tid) >> 16);
+            maxx = RS_Max(maxx, GetActorX(tid) >> 16);
+            d = CheckActorInventory(tid, "RS_Shot");
+            TakeActorInventory(tid, "RS_Shot", 1000);
+            shots += d;
+            if (d) fired++;
+            SetActivator(tid);
+            if (!SetActivatorToTarget(0)) t = 0;
+            else t = ActivatorTID();
+            if (!CheckActorInventory(tid, "RS_InFight"))
+            {
+                rush++;
+                if (t < RS_LANE_GOAL_TID || t >= RS_LANE_GOAL_TID + 2 * RS_LANE_TEAM_SPAN)
+                {
+                    renemy++;
+                    if (t) rdist += VectorLength(GetActorX(t) - GetActorX(tid), GetActorY(t) - GetActorY(tid)) >> 16;
+                }
+                continue;
+            }
+            f++;
+            if (d || !t) continue;
+            if (VectorLength(GetActorX(t) - GetActorX(tid), GetActorY(t) - GetActorY(tid)) > 1024.0) far++;
+            else if (!CheckSight(tid, t, 0)) nolos++;
+        }
+        if (t_bas < 0 && !RS_Building_Alive(RS_Tid_Bas(RS_TEAM_RED))) t_bas = k * 2 + 2;
+        if (t_cit < 0 && !RS_Building_Alive(RS_Tid_Cit(RS_TEAM_RED))) t_cit = k * 2 + 2;
+        if (shots || s_shots) { s_n += n; s_fired += fired; s_rush += rush; s_shots += shots; }
+        if (RS_Log_On()) Log(s:"RSLOG crowd t=", d:k * 2 + 2, s:" n=", d:n, s:" rush=", d:rush, s:" fight=", d:f, s:" fired=", d:fired,
+            s:" shots=", d:shots, s:" far=", d:far, s:" nolos=", d:nolos, s:" rush_enemy=", d:renemy, s:" rush_dist=", d:rdist / RS_Max(1, renemy),
+            s:" | y=", d:my, s:" dev=", d:dev / RS_Max(1, n), s:" x=", d:minx, s:"..", d:maxx,
+            s:" | bas=", d:GetActorProperty(RS_Tid_Bas(RS_TEAM_RED), APROP_Health), s:" cit=", d:GetActorProperty(RS_Tid_Cit(RS_TEAM_RED), APROP_Health));
+        if (t_cit >= 0 || !n) break;
+    }
+    // From the first attack on: unit-seconds alive, firing, rushing; shots; when the buildings fell.
+    if (RS_Log_On()) Log(s:"RSLOG crowd-end unit_s=", d:s_n * 2, s:" firing_unit_s=", d:s_fired * 2, s:" rush_unit_s=", d:s_rush * 2,
+        s:" shots=", d:s_shots, s:" bastion_down=", d:t_bas, s:" citadel_down=", d:t_cit, s:" blue_left=", d:n);
+}
+
+// Duel watch (scene 23). Every tic: each side's living units and summed health, and the hits
+// its units take (any drop in a unit's health between two tics, or its death; RS_DuelHP holds
+// health + 1 from the last tic, then 1 once the death is counted). Two hits on one unit in
+// the same tic count once. Health gained between tics adds to the side's "healed" (lifesteal,
+// regeneration). Every 2 s a "duel" line; when a side is wiped out, or after RS_DUEL_TICS,
+// one "duel-end" line: per side the survivors, health left of the start, hits taken, health
+// healed, and the tic it first had a unit in Fight, first took a hit, first lost a unit.
+#define RS_DUEL_TICS  (70 * 35)
+script "RS_Duel_Watch" (void)
+{
+    int k, s, tid, hp, last, slot, end = 0;
+    int n[2], sum[2], start[2], hits[2], healed[2], fight[2], t_fight[2], t_hit[2], t_death[2], xs[2];
+    for (s = 0; s < 2; s++) { start[s] = -1; hits[s] = 0; healed[s] = 0; t_fight[s] = -1; t_hit[s] = -1; t_death[s] = -1; }
+    for (k = 0; !end; k++)
+    {
+        for (s = 0; s < 2; s++)
+        {
+            n[s] = 0; sum[s] = 0; fight[s] = 0; xs[s] = 0;
+            slot = 2 + 3 * s;
+            for (tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < rs_slot_tid_next[slot]; tid++)
+            {
+                last = CheckActorInventory(tid, "RS_DuelHP");
+                if (ClassifyActor(tid) & ACTOR_ALIVE)
+                {
+                    hp = GetActorProperty(tid, APROP_Health);
+                    n[s]++;
+                    sum[s] += hp;
+                    xs[s] += GetActorX(tid) >> 16;   // mean x: how far the side has walked (march speed checks)
+                    if (CheckActorInventory(tid, "RS_InFight")) fight[s]++;
+                    if (last == hp + 1) continue;
+                    if (last > hp + 1) { hits[s]++; if (t_hit[s] < 0) t_hit[s] = k; }
+                    else if (last) healed[s] += hp + 1 - last;
+                    TakeActorInventory(tid, "RS_DuelHP", 0x7FFFFFFF);
+                    GiveActorInventory(tid, "RS_DuelHP", hp + 1);
+                }
+                else if (last > 1)
+                {
+                    hits[s]++;
+                    if (t_hit[s] < 0) t_hit[s] = k;
+                    if (t_death[s] < 0) t_death[s] = k;
+                    TakeActorInventory(tid, "RS_DuelHP", last - 1);
+                }
+            }
+            if (start[s] < 0) start[s] = sum[s];
+            if (fight[s] && t_fight[s] < 0) t_fight[s] = k;
+        }
+        if (k > 0 && (!n[0] || !n[1] || k >= RS_DUEL_TICS)) end = 1;
+        if (RS_Log_On() && (k % 70 == 0 || end))
+            Log(s:"RSLOG duel t=", d:k / 35, s:" red n=", d:n[0], s:" hp=", d:sum[0], s:" hits=", d:hits[0],
+                s:" fight=", d:fight[0], s:" x=", d:xs[0] / RS_Max(1, n[0]), s:" blue n=", d:n[1], s:" hp=", d:sum[1], s:" hits=", d:hits[1],
+                s:" fight=", d:fight[1], s:" x=", d:xs[1] / RS_Max(1, n[1]));
+        if (!end) Delay(1);
+    }
+    str winner = "none";
+    if (n[0] && !n[1]) winner = rs_team_name[RS_TEAM_RED];
+    if (n[1] && !n[0]) winner = rs_team_name[RS_TEAM_BLUE];
+    // Hitscan bullets each side fired and landed on an actor (RS_BulletFired / RS_BulletHit on
+    // the shooters, bodies included; test builds with RS_TRACE_SHOTS=1, else 0).
+    int fired[2], bhit[2];
+    for (s = 0; s < 2; s++)
+    {
+        fired[s] = 0; bhit[s] = 0;
+        slot = 2 + 3 * s;
+        for (tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < rs_slot_tid_next[slot]; tid++)
+        {
+            fired[s] += CheckActorInventory(tid, "RS_BulletFired");
+            bhit[s] += CheckActorInventory(tid, "RS_BulletHit");
+        }
+    }
+    if (RS_Log_On()) Log(s:"RSLOG duel-end tics=", d:k - 1, s:" winner=", s:winner,
+        s:" red n=", d:n[0], s:" hp=", d:sum[0], s:"/", d:start[0], s:" hits_taken=", d:hits[0], s:" healed=", d:healed[0],
+        s:" fight=", d:t_fight[0], s:" first_hit=", d:t_hit[0], s:" first_death=", d:t_death[0], s:" fired=", d:fired[0], s:" bullet_hits=", d:bhit[0],
+        s:" blue n=", d:n[1], s:" hp=", d:sum[1], s:"/", d:start[1], s:" hits_taken=", d:hits[1], s:" healed=", d:healed[1],
+        s:" fight=", d:t_fight[1], s:" first_hit=", d:t_hit[1], s:" first_death=", d:t_death[1], s:" fired=", d:fired[1], s:" bullet_hits=", d:bhit[1]);
+}
+
+// RSLOG for unit abilities (test runs): 0 = a unit blinked, 1 = a monster dropped its target
+// because that target blinked (RS_ShedFocus), 2 lunge, 3 burrow, 4 a Jump Jets leap (z at
+// take-off), 5 its landing (where), 6 an Annihilator homing volley, 7 its paired-rocket volley,
+// 8 a Siege Mortar lob (Riot Tank; it shared 4 with Jump Jets, which hid every jumpjet line),
+// 9-12 a Firefly Trooper shrinking into a firefly, hovering full size (height), landing, flaming
+// (distance to its target), 13 a Stalker's forward Blink at a target out of its range,
+// 14 an Assault Trooper's Overcharge burst, 15 where a Riot Tank shell burst, 16 a Cycloid
+// Emperor's Missile Barrage starting (distance to its target), 17 its last volley fired,
+// 18 one barrage rocket bursting (activator: the rocket): the shooter's and its tracer's slot
+// (-1 none: no tracer left; a tracer of the shooter's own team would be a homing bug), the
+// tracer's health and its distance from the burst (within ~50 = a hit).
+// The activator is the unit in question.
+script "RS_Ability_Log" (int what)
+{
+    if (!RS_Log_On()) terminate;
+    if (what == 4 || what >= 6) ACS_NamedExecuteAlways("RS_Cast_Cam", 0);
+    if (what == 0) Log(s:"RSLOG blink tid=", d:ActivatorTID());
+    else if (what == 2) Log(s:"RSLOG lunge tid=", d:ActivatorTID());
+    else if (what == 3) Log(s:"RSLOG burrow tid=", d:ActivatorTID());
+    else if (what == 4) Log(s:"RSLOG jumpjet tid=", d:ActivatorTID(), s:" z=", d:GetActorZ(0) >> 16);
+    else if (what == 5) Log(s:"RSLOG jumpland tid=", d:ActivatorTID(), s:" x=", d:GetActorX(0) >> 16, s:" y=", d:GetActorY(0) >> 16);
+    else if (what == 6) Log(s:"RSLOG annihilator-homing tid=", d:ActivatorTID());
+    else if (what == 7) Log(s:"RSLOG annihilator-volley tid=", d:ActivatorTID());
+    else if (what == 8) Log(s:"RSLOG siege tid=", d:ActivatorTID());
+    // Where a Riot Tank shell burst (compare RSLOG siege-aim aim_x / aim_y, rs_siege.acs).
+    else if (what == 15) Log(s:"RSLOG siege-burst x=", d:GetActorX(0) >> 16, s:" y=", d:GetActorY(0) >> 16);
+    else if (what == 9) Log(s:"RSLOG firefly-shrink tid=", d:ActivatorTID(), s:" hp=", d:GetActorProperty(0, APROP_Health));
+    else if (what == 10) Log(s:"RSLOG firefly-hover tid=", d:ActivatorTID(), s:" z=", d:(GetActorZ(0) - GetActorFloorZ(0)) >> 16);
+    else if (what == 11) Log(s:"RSLOG firefly-land tid=", d:ActivatorTID());
+    else if (what == 14) Log(s:"RSLOG overcharge tid=", d:ActivatorTID());
+    else if (what == 13) Log(s:"RSLOG blink-fwd tid=", d:ActivatorTID());
+    else if (what == 17) Log(s:"RSLOG barrage-end tid=", d:ActivatorTID());
+    else if (what == 18)
+    {
+        int rocket = UniqueTID(), from = -1, to = -1, hp = 0, gap = -1;
+        str what_class = "none";
+        Thing_ChangeTID(0, rocket);
+        if (SetActivator(rocket, AAPTR_TARGET)) from = RS_Tid_Slot(ActivatorTID());
+        if (SetActivator(rocket, AAPTR_TRACER))
+        {
+            to = RS_Tid_Slot(ActivatorTID());
+            what_class = GetActorClass(0);
+            hp = GetActorProperty(0, APROP_Health);
+            gap = VectorLength(GetActorX(0) - GetActorX(rocket), GetActorY(0) - GetActorY(rocket)) >> 16;
+        }
+        Thing_ChangeTID(rocket, 0);
+        Log(s:"RSLOG barrage-burst from=", d:from, s:" to=", d:to, s:" to_class=", s:what_class, s:" to_hp=", d:hp, s:" gap=", d:gap);
+    }
+    else if (what == 12 || what == 16)
+    {
+        int me = ActivatorTID(), mx = GetActorX(0), my = GetActorY(0);
+        str tag = "RSLOG firefly-flame tid=";
+        if (what == 16) tag = "RSLOG barrage tid=";
+        if (SetActivatorToTarget(0))
+            Log(s:tag, d:me, s:" dist=", d:VectorLength(GetActorX(0) - mx, GetActorY(0) - my) >> 16);
+    }
+    else Log(s:"RSLOG shed tid=", d:ActivatorTID());
+}
+
+script "RS_Cast_Cam" (void)
+{
+    int tid = ActivatorTID();
+    if (GetCVar("rs_test_hud") != RS_SHRINK_CAM_SCENE || rs_shrink_st[RS_SK_CAM]) terminate;
+    rs_shrink_st[RS_SK_CAM] = UniqueTID();
+    while (GetActorProperty(tid, APROP_Health) > 0)
+    {
+        RS_Shrink_Cam(tid);
+        Delay(1);
+    }
+}
+
+#define RS_UNIT_CAM_HOLD 105   // tics the camera stays on a dead unit
+script "RS_Unit_Cam" (int unit)
+{
+    int tid, found;
+    if (rs_shrink_st[RS_SK_CAM]) terminate;
+    rs_shrink_st[RS_SK_CAM] = UniqueTID();
+    while (TRUE)
+    {
+        found = 0;
+        for (tid = RS_TID_UNIT_BASE; tid < RS_TID_UNIT_BASE + RS_SLOTS * RS_TID_SLOT_SPAN && !found; tid++)
+            if ((ClassifyActor(tid) & ACTOR_ALIVE) && rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT] == unit) found = tid;
+        if (!found) { Delay(5); continue; }
+        while (GetActorProperty(found, APROP_Health) > 0) { RS_Shrink_Cam(found); Delay(1); }
+        for (tid = 0; tid < RS_UNIT_CAM_HOLD; tid++) Delay(1);
+    }
+}
+
+// Live test scene 12, 16, 18 or 19 in a running match: a few seconds in, before the first wave meets.
+script "RS_Test_Live" (int scene)
+{
+    Delay(5 * 35);
+    RS_Test_Scene(0, 0, scene);
+}
+
+// Shown to everyone, again and again, when the map runs outside a team mode.
+script "RS_Need_Teams" (void)
+{
+    if (RS_Log_On()) Log(s:"RSLOG no-team-mode");
+    while (TRUE)
+    {
+        SetFont("BIGFONT");
+        HudMessageBold(s:"\cgRift Strike needs team mode\n\n\cjLaunch with \cf+teamgame 1\cj\n\cuwithout it the two armies never fight";
+            HUDMSG_PLAIN, 4990, CR_UNTRANSLATED, 0.5, 0.35, 3.0);
+        Delay(70);
+    }
+}
+
+// ---------------------------------------------------------------- Commanders
+
+script "RS_Commander_Enter" ENTER
+{
+    ACS_NamedExecuteAlways("RS_Commander_Run", 0, 0);
+}
+
+script "RS_Commander_Respawn" RESPAWN
+{
+    ACS_NamedExecuteAlways("RS_Commander_Run", 0, 1);
+}
+
+script "RS_Commander_Run" (int new_team)
+{
+    int pn = PlayerNumber();
+    int tid = RS_TID_COMMANDER + pn;
+    int team = RS_TEAM_RED, slot;
+    if (PlayerTeam() == 0) team = RS_TEAM_BLUE;     // Zandronum team 0 = Blue, 1 = Red
+
+    // A client can join in the server's first tics, before RS_Main has set the seats up (and
+    // RS_Slots_Init would then clear the seat it took).
+    while (!rs_slots_ready) Delay(1);
+    if (new_team) RS_Commander_Free(pn);     // a team change: the old team's seat goes back to the AI
+    Thing_ChangeTID(0, tid);
+    SetPlayerProperty(0, 1, PROP_FLY);
+    SetActorPosition(tid, GetActorX(tid), GetActorY(tid), GetActorZ(tid) + RS_COMMANDER_LIFT, 0);
+    RS_Hud_Forget(pn);                         // this client's screen holds none of our messages yet
+    if (!new_team) RS_Bar_Resend(pn);          // health bars already up (a mid-match join)
+
+    rs_player_slot[pn] = RS_NO_SLOT;
+    rs_spectator[pn] = 0;
+    // `+set rs_spectate 1` skips the seat, except for the player who hosts MATCH SETUP: the
+    // page needs a seat for its cursor, and the "Spectate" toggle releases it at START.
+    // `rs_spectate 2` only pre-selects that toggle (test scene 21 presses START with it).
+    int host_next = RS_Setup_Vacant(pn);
+    slot = RS_NO_SLOT;
+    if (GetCVar("rs_spectate") != 1 || host_next) slot = RS_Seat_Take(pn, team);
+    if (RS_Log_On()) Log(s:"RSLOG commander-enter player=", d:pn, s:" slot=", d:slot, s:" team=", s:rs_team_name[team], s:" team-change=", d:new_team);
+    // No seat (spectating by choice, or every seat of the team is taken): watch the match. A player
+    // who wanted a seat takes the next one of their team that goes back to the AI (below): a
+    // player who rejoins before the server has timed their old connection out gets it back then.
+    if (slot == RS_NO_SLOT)
+    {
+        RS_Spec_Begin(pn);
+        if (GetCVar("rs_spectate") != 1) rs_spectator[pn] = RS_SPEC_WAITING;
+    }
+    // The first player in sets up the match (seats, commanders, AI, timing) before wave 1.
+    if (rs_spectator[pn]) { }
+    else if (host_next)
+    RS_Setup_Begin(pn);
+    else if (GetCVar("rs_test_hud") == RS_SCENE_SETUP || GetCVar("rs_test_hud") == RS_SCENE_SETUP_START)
+    {
+        RS_Setup_Begin(pn);
+        RS_Setup_TestClicks(pn, GetCVar("rs_test_hud") == RS_SCENE_SETUP_START);
+    }
+    else if (RS_Setup_Pending()) RS_Setup_Wait(pn);
+    else Print(s:"\cdRift Strike\cj: press \cfB\cj for the Command menu (mouse to buy and place)");
+
+    // A spectator has no seat for a scene to draw (scenes 24 and 34 run from the spectator loop below).
+    if (GetCVar("rs_test_hud") && !rs_spectator[pn] && GetCVar("rs_test_hud") != RS_SCENE_SIEGE && GetCVar("rs_test_hud") != RS_SCENE_CROWD && GetCVar("rs_test_hud") != RS_SCENE_MORPH && GetCVar("rs_test_hud") != RS_SCENE_MORPH_TROOP && GetCVar("rs_test_hud") != RS_SCENE_FIELD && GetCVar("rs_test_hud") != RS_SCENE_HEROES && (GetCVar("rs_test_hud") < RS_SCENE_SETUP || GetCVar("rs_test_hud") >= RS_SCENE_QUAKE_ROW))
+    {
+        Delay(70);   // functions cannot Delay in ACS, so the scene waits here
+        RS_Test_Scene(pn, slot, GetCVar("rs_test_hud"));
+        if (GetCVar("rs_test_hud") == 3 || GetCVar("rs_test_hud") == RS_SCENE_BUILDINGS)
+        {
+            Delay(35);
+            if (GetCVar("rs_test_hud") == 3) RS_Scene_Freeze();
+            Delay(5);
+            // Regression readout for the screenshot: how many health bars and popups exist.
+            HudMessage(s:"bars: ", d:ThingCountName("RS_HPBar", 0),
+            s:"   popups: ", d:ThingCountName("RS_GoldPop", 0); HUDMSG_PLAIN, 77, CR_GOLD, 0.5, 0.45, 30.0);
+        }
+    }
+
+    // Mouse handling runs every tic while the menu is open; the full menu redraws when
+    // something changes, and once a second for the gold and wave timer.
+    // The status line (gold, income, next wave, tier) is always drawn, menu or not.
+    int since_draw = RS_LOG_TICS, menu;
+    // ActivatorTID: after a team change this pawn is gone and the new one runs its own loop.
+    while (PlayerInGame(pn) && ActivatorTID() == tid)
+    {
+        // The setup host left before START: the next seated player takes MATCH SETUP over.
+        if (rs_player_slot[pn] != RS_NO_SLOT && RS_Setup_Vacant(pn)) RS_Setup_Begin(pn);
+        if (rs_setup_open && pn == rs_setup_host)
+        {
+            since_draw++;
+            RS_Setup_Tick(pn, since_draw >= RS_LOG_TICS);
+            if (since_draw >= RS_LOG_TICS) since_draw = 0;
+            Delay(1);
+            continue;
+        }
+        slot = rs_player_slot[pn];
+        if (slot == RS_NO_SLOT)
+        {
+            // A spectator: the overview once a second, the crosshair info every tic (it picks every RS_LOOK_TICS).
+            if (rs_spectator[pn])
+            {
+                since_draw++;
+                if (since_draw >= RS_LOG_TICS && rs_spectator[pn] == RS_SPEC_WAITING)
+                {
+                    if (RS_Seat_Take(pn, team) != RS_NO_SLOT)
+                    {
+                        RS_Spec_End(pn);
+                        since_draw = RS_LOG_TICS;
+                        continue;
+                    }
+                }
+                if (since_draw >= RS_LOG_TICS)
+                {
+                    since_draw = 0;
+                    RS_Spec_Draw();
+                    if (GetCVar("rs_test_hud") == RS_SCENE_SPECTATE && (Timer() / 35) % 5 == 0) RS_Spec_Jump(pn);
+                    // Scene 34: the same, then aim at the nearest live unit so its info shows.
+                    if (GetCVar("rs_test_hud") == RS_SCENE_LOOK && (Timer() / 35) % 5 == 0) { RS_Spec_Jump(pn); RS_Scene_Aim(pn); }
+                }
+                RS_Hud_LookTick(pn, 0);
+            }
+            Delay(1);
+            continue;
+        }
+        since_draw++;
+        if (since_draw >= RS_LOG_TICS) { RS_Hud_Status(slot); RS_SelfPlay_Status(pn); }
+        // The menu shown: dev self-play's other seat while its menu (M) is open, else this player's own.
+        menu = RS_SelfPlay_Menu(pn, slot);
+        RS_Hud_LookTick(pn, rs_hud_tab[menu][RS_HS_OPEN]);
+        if (rs_hud_tab[menu][RS_HS_OPEN])
+        {
+            if (RS_Hud_Tick(menu) || since_draw >= RS_LOG_TICS)
+            {
+                if (rs_hud_tab[menu][RS_HS_OPEN]) RS_Hud_Draw(menu);
+            }
+        }
+        if (since_draw >= RS_LOG_TICS) since_draw = 0;
+        Delay(1);
+    }
+}
+
+// Seat player pn on the first active AI seat of team (its army, gold and upgrades as the AI left
+// them); RS_NO_SLOT when every seat of the team is taken or off.
+function int RS_Seat_Take (int pn, int team)
+{
+    for (int slot = team * RS_SLOTS_PER_TEAM; slot < (team + 1) * RS_SLOTS_PER_TEAM; slot++)
+    {
+        if (rs_slot_active[slot] && rs_slot_player[slot] == RS_AI)
+        {
+            rs_slot_player[slot] = pn;
+            rs_player_slot[pn] = slot;
+            RS_Hud_ResetSlot(slot);            // the AI (or a leaver) may have left its menu state behind
+            return slot;
+        }
+    }
+    return RS_NO_SLOT;
+}
+
+// Test scene 34: move player pn's view near the nearest live unit and point it at its centre.
+// rs_test_sel picks what: 0 any unit, unit index + 1 a unit of that kind (either team's),
+// RS_SCENE_AIM_BUILDING a Bastion or Citadel.
+function void RS_Scene_Aim (int pn)
+{
+    int me = RS_TID_COMMANDER + pn, tid, d, best = 0, best_d = 0x7FFFFFFF, sel = GetCVar("rs_test_sel");
+    for (tid = RS_TID_UNIT_BASE; tid < RS_TID_UNIT_BASE + RS_SLOTS * RS_TID_SLOT_SPAN && sel != RS_SCENE_AIM_BUILDING; tid++)
+    {
+        if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+        if (sel > 0 && rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT] != sel - 1) continue;
+        d = VectorLength(GetActorX(tid) - GetActorX(me), GetActorY(tid) - GetActorY(me));
+        if (d < best_d) { best_d = d; best = tid; }
+    }
+    for (d = 0; d < 4 && sel == RS_SCENE_AIM_BUILDING; d++)
+    {
+        tid = RS_Tid_Bas(d / 2);
+        if (d % 2) tid = RS_Tid_Cit(d / 2);
+        if (GetActorProperty(tid, APROP_Health) <= 0) continue;
+        if (VectorLength(GetActorX(tid) - GetActorX(me), GetActorY(tid) - GetActorY(me)) < best_d)
+        {
+            best_d = VectorLength(GetActorX(tid) - GetActorX(me), GetActorY(tid) - GetActorY(me));
+            best = tid;
+        }
+    }
+    if (!best) return;
+    // Stand off 200 units south-west and 120 up, so no lane wall is in the way.
+    SetActorPosition(me, GetActorX(best) - 200.0, GetActorY(best) - 200.0, GetActorZ(best) + 120.0, 0);
+    SetActorVelocity(me, 0, 0, 0, 0, 0);
+    best_d = VectorLength(GetActorX(best) - GetActorX(me), GetActorY(best) - GetActorY(me));
+    // PickActor starts at the commander's middle plus its AttackZOffset (P_LinePickActor); 8 is close enough.
+    int dz = GetActorZ(best) + GetActorProperty(best, APROP_Height) / 2 - (GetActorZ(me) + GetActorProperty(me, APROP_Height) / 2 + 8.0);
+    SetActorAngle(me, VectorAngle(GetActorX(best) - GetActorX(me), GetActorY(best) - GetActorY(me)));
+    int up = VectorAngle(best_d, dz);   // 0..1.0; a target below comes out near 1.0
+    if (up > 0.5) up -= 1.0;
+    SetActorPitch(me, -up);              // positive pitch looks down
+    // On screen too (the screenshot is the test): the unit aimed at and what the pick found.
+    // The client's own view angle replaces the server's next tic, so the view swings away again:
+    // the info must stay on this pick (it sticks, RS_Hud_LookTick), which the screenshot shows.
+    int pick = RS_Hud_LookPick();
+    SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+    HudMessage(s:"aim ", d:best, s:" ", s:GetActorClass(best), s:"  pick ", d:pick; HUDMSG_PLAIN, 78, CR_GOLD, 320.0, 300.0, 6.0);
+    if (pick) rs_look_tid[pn] = pick;
+}
+
+script "RS_Commander_Died" DEATH
+{
+    str killer = "nothing";
+    int pn = PlayerNumber();
+    if (SetActivatorToTarget(0)) killer = GetActorClass(0);
+    if (RS_Log_On()) Log(s:"RSLOG commander-died player=", d:pn, s:" by=", s:killer);
+    Log(s:"\cgRift Strike: a commander died (killed by ", s:killer, s:"). Please report this.");
+}
+
+// A leaving player's slot goes back to the AI commander, army and purse intact (Direct Strike:
+// the AI plays on where the player left off; a rejoining player takes a free AI seat of their team).
+// DISCONNECT runs when a player leaves the server and when they become a spectator.
+function void RS_Commander_Free (int pn)
+{
+    int slot = rs_player_slot[pn];
+    // The host left mid-setup: the next seated player's loop takes the page (RS_Setup_Vacant).
+    if (pn == rs_setup_host) { rs_setup_open = 0; rs_setup_host = -1; }
+    RS_SelfPlay_Leave(pn);     // dev self-play: the other seat goes back to the AI too
+    rs_spectator[pn] = 0;
+    if (slot == RS_NO_SLOT) return;
+    rs_slot_player[slot] = RS_AI;
+    rs_player_slot[pn] = RS_NO_SLOT;
+    RS_Hud_ResetSlot(slot);
+    if (RS_Log_On()) Log(s:"RSLOG commander-leave player=", d:pn, s:" slot=", d:slot);
+}
+
+script "RS_Commander_Leave" (int pn) DISCONNECT
+{
+    RS_Commander_Free(pn);
+}
+
+// ---------------------------------------------------------------- Status log
+
+script "RS_Monitor" OPEN
+{
+    int t = 0, team, slot, tid, alive, fight, burrowed, front, x, y, ymin, ymax, ysum, air, airz;
+    while (rs_winner < 0)
+    {
+        Delay(RS_LOG_TICS);
+        t++;
+        for (team = 0; team < 2; team++)
+        {
+            alive = 0; fight = 0; burrowed = 0; ymin = 32767; ymax = -32767; ysum = 0; air = 0; airz = 0;
+            front = -32767 * RS_Team_Dir(team);
+            for (slot = team * RS_SLOTS_PER_TEAM; slot < (team + 1) * RS_SLOTS_PER_TEAM; slot++)
+            {
+                if (!rs_slot_active[slot]) continue;
+                for (tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN; tid++)
+                {
+                    if (ThingCount(T_NONE, tid) == 0 || GetActorProperty(tid, APROP_Health) <= 0) continue;
+                    alive++;
+                    x = GetActorX(tid) >> 16;
+                    if (x * RS_Team_Dir(team) > front * RS_Team_Dir(team)) front = x;
+                    y = GetActorY(tid) >> 16;
+                    ymin = RS_Min(ymin, y); ymax = RS_Max(ymax, y); ysum += y;
+                    if (rs_unit_tab[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_CAT] == RS_CAT_AIR)
+                    {
+                        air++;
+                        airz += (GetActorZ(tid) - GetActorFloorZ(tid)) >> 16;
+                    }
+                    if (CheckActorInventory(tid, "RS_InFight")) fight++;
+                    if (!CheckFlag(tid, "SHOOTABLE")) burrowed++;
+                }
+            }
+            if (alive == 0) { front = 0; ymin = 0; ymax = 0; alive = 0; }
+            if (alive > 0) ysum /= alive;
+            if (air > 0) airz /= air;
+            if (RS_Log_On()) Log(s:"RSLOG t=", d:t, s:" ", s:rs_team_name[team], s:" alive=", d:alive, s:" fight=", d:fight,
+            s:" burrowed=", d:burrowed, s:" front=", d:front, s:" spread=", d:ymax - ymin, s:" ymean=", d:ysum,
+            s:" air=", d:air, s:" airz=", d:airz,
+            s:" bastion=", d:GetActorProperty(RS_Tid_Bas(team), APROP_Health),
+            s:" citadel=", d:GetActorProperty(RS_Tid_Cit(team), APROP_Health));
+        }
+    }
+}

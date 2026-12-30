@@ -1,0 +1,1556 @@
+// Draw the command interface and translate input into formation and research requests.
+
+#define RS_IN_TOGGLE     0
+#define RS_IN_PAGE       1              // RS_Input cmd 1 + page: KEYCONF rs_page_army / _form / _research (keys 1 2 3)
+#define RS_IN_GAS        4              // RS_Input cmd: KEYCONF rs_buy_gas (key G), a geyser level from the ARMY page
+#define RS_IN_TEST       5
+#define RS_TEST_OPEN     -1             // RS_IN_TEST kind: open the menu if it is closed (the B key toggles)
+
+// Virtual screen and layout (pixels in a 640x400 HUD).
+#define RS_HUD_W         640
+#define RS_HUD_H         400
+#define RS_PANEL_X       16
+#define RS_PANEL_Y       24
+#define RS_LEFT_X        28
+#define RS_UNIT_Y        92
+#define RS_UNIT_W        250
+#define RS_UNIT_H        16
+#define RS_FORM_X        40             // form page board
+#define RS_FORM_Y        100
+#define RS_CELL_W        40
+#define RS_CELL_H        32
+#define RS_SELL_X        460
+#define RS_SELL_Y        74
+#define RS_SELL_W        150
+#define RS_SELL_H        18
+#define RS_BLOCK_Y       272             // geyser / tier blocks on the Army page (below 11 unit rows)
+#define RS_BLOCK_W       190
+#define RS_BLOCK_H       44
+#define RS_BLOCK_GAP     10
+#define RS_LINE_H        14
+#define RS_TAB_Y         34
+#define RS_TAB1_X        28
+#define RS_TAB2_X        104
+#define RS_TAB3_X        180
+#define RS_CMD_X         310            // commander name on the tab row, after the tabs
+#define RS_TAB_W         68
+#define RS_TAB3_W        110
+#define RS_CLOSE_X       584
+#define RS_CLOSE_W       28
+#define RS_UP_Y          78              // Research page: category upgrade rows, in three groups
+#define RS_UP_H          18
+#define RS_UP_HEAD_H     14              // a group's heading line, above its rows
+#define RS_UP_GROUPS     3               // ranged / ground, air, melee (RS_Hud_UpKind)
+#define RS_UP_ICON_W     20              // row text starts after the upgrade's icon
+#define RS_UUP_Y         254             // unit upgrades (Rapid Fire, Regeneration, ...): below the groups
+#define RS_ROW_W         570
+#define RS_OPT_Y         286
+#define RS_OPT_W         200
+#define RS_STATUS_Y      344
+#define RS_BAR_Y         6               // always-on status line
+
+#define RS_PAGE_ARMY     0
+#define RS_PAGE_FORM     1
+#define RS_PAGE_RESEARCH 2
+
+// Mouse: input angle units per cursor pixel. INPUT_YAW/PITCH are 16-bit angle deltas.
+#define RS_MOUSE_DIV     24
+
+// Hover / click targets.
+#define RS_HIT_NONE      0
+#define RS_HIT_UNIT      1               // arg = list index
+#define RS_HIT_CELL      2               // arg = cell
+#define RS_HIT_GEYSER    3               // arg = geyser
+#define RS_HIT_CMD       4
+#define RS_HIT_CLOSE     5
+#define RS_HIT_INVERT    6
+#define RS_HIT_PAGE      7               // arg = page
+#define RS_HIT_TIER      8
+#define RS_HIT_UPGRADE   9               // arg = upgrade kind
+#define RS_HIT_RESEARCH  10              // arg = ability
+#define RS_HIT_UNITUP    11              // arg = unit upgrade index
+#define RS_HIT_SELL      12
+#define RS_HIT_MORPH     13              // arg = morph (unit upgrade index) for the picked unit
+
+// A press that barely moves the cursor is a click (select for SELL), not a drag.
+#define RS_DRAG_SLOP     8
+
+#define RS_NOTE_MOVED    8
+#define RS_NOTE_SOLD     9
+#define RS_NOTE_MORPHED  10
+
+// FORM page MORPH menu, under the board (y 292): a heading, then one row per morph of the picked
+// unit (RS_Morph_At), each with the new unit's board icon at RS_ROW_ICON_RES.
+#define RS_MORPH_Y       298
+#define RS_MORPH_W       300
+
+// HudMessage ids. Lower ids draw on top in ZDoom, so the cursor has the lowest id and
+// the panel background the highest. The status bar is separate and never cleared.
+#define RS_ID_STATUS     4900            // status bar .. RS_ID_STATUS + RS_ID_STATUS_N (RS_ID_LOOK 4930, spectate.acs 4950)
+#define RS_ID_STATUS_N   16
+#define RS_ID_CURSOR     5000
+#define RS_ID_TEXT       5001            // .. RS_ID_TEXT + RS_ID_TEXT_N
+#define RS_ID_TEXT_N     140          // the form page draws one label per cell (84) plus chrome
+#define RS_ID_ICON       5200            // board icons and highlight frame .. RS_ID_ICON + RS_ID_ICON_N
+#define RS_ID_ICON_N     90              // a frame, a preview icon, and one icon per placed unit (84 at most)
+#define RS_ID_PANEL      5299
+
+#define RS_ICON_RES      2
+#define RS_ICON_GHOST    0.4             // alpha of the held unit at its old spot and of previews
+// Army page: each unit row starts with its board icon at a quarter of its pixels (20x16, one
+// row high), and the hovered or selected unit shows full size (80x64) in a preview at right.
+#define RS_ROW_ICON_RES  4
+#define RS_ROW_ICON_W    22              // row text starts after the icon
+#define RS_PREVIEW_X     330
+#define RS_PREVIEW_Y     92
+#define RS_PANEL_UP_Y    176             // the unit panel's upgrade / ability rows, under the preview
+#define RS_AB_ICON_W     14              // an upgrade or ability row's text starts after its 12-pixel RSUU / RSAB icon
+#define RS_PANEL_UP_W    290
+#define RS_PREVIEW_TEXT_X 420
+
+// Per-player HUD state in one table (ACS allows a module only 128 map variables):
+// rs_hud_tab[slot][RS_HS_<FIELD>]. OPEN menu shown; PAGE; SEL unit selected for placement (-1 none);
+// NOTE last buy result (-1 none); CX, CY cursor (virtual pixels); HOVER_KIND / HOVER_ARG what is
+// under the cursor; INVERT 1 = inverted vertical mouse; DRAGGING 1 while a placed unit is held;
+// DRAG its anchor cell; DRAGX, DRAGY cursor where the drag started; PICK anchor cell picked for SELL (-1).
+#define RS_HS_OPEN 0
+#define RS_HS_PAGE 1
+#define RS_HS_SEL 2
+#define RS_HS_NOTE 3
+#define RS_HS_CX 4
+#define RS_HS_CY 5
+#define RS_HS_HOVER_KIND 6
+#define RS_HS_HOVER_ARG 7
+#define RS_HS_INVERT 8
+#define RS_HS_DRAGGING 9
+#define RS_HS_DRAG 10
+#define RS_HS_DRAGX 11
+#define RS_HS_DRAGY 12
+#define RS_HS_PICK 13
+int rs_hud_tab[RS_SLOTS][14];
+
+#define RS_SEEN_BASE     4900            // RS_ID_STATUS
+#define RS_SEEN_N        400             // .. RS_ID_PANEL (5299)
+str rs_hud_seen[RS_MAX_PLAYERS][RS_SEEN_N];
+str rs_hud_face = "SMALLFONT";
+
+function void RS_Hud_Font (str font)
+{
+	rs_hud_face = font;
+	SetFont(font);
+}
+
+// 1 when the activating player's screen already shows key at id (nothing to send); else records it.
+function int RS_Hud_Same (int id, str key)
+{
+	int pn = PlayerNumber(), i = id - RS_SEEN_BASE;
+	if (pn < 0 || pn >= RS_MAX_PLAYERS || i < 0 || i >= RS_SEEN_N) return 0;
+	if (!StrCmp(rs_hud_seen[pn][i], key)) return 1;
+	rs_hud_seen[pn][i] = key;
+	return 0;
+}
+
+function void RS_Hud_Forget (int pn)
+{
+	for (int i = 0; i < RS_SEEN_N; i++) rs_hud_seen[pn][i] = "?";
+}
+
+// One HudMessage (top-left or as x / y say, held until replaced) unless it is already shown.
+// alpha < 0: drawn without HUDMSG_ALPHA.
+function void RS_Hud_Put (int id, int x, int y, int alpha, str text)
+{
+	if (RS_Hud_Same(id, StrParam(s:rs_hud_face, s:"|", d:x, s:"|", d:y, s:"|", d:alpha, s:"|", s:text))) return;
+	if (alpha < 0) HudMessage(s:text; HUDMSG_PLAIN, id, CR_UNTRANSLATED, x, y, 0);
+	else HudMessage(s:text; HUDMSG_PLAIN | HUDMSG_ALPHA, id, CR_UNTRANSLATED, x, y, 0, alpha);
+}
+
+function void RS_Hud_Blank (int id)
+{
+	if (!RS_Hud_Same(id, "")) HudMessage(s:""; HUDMSG_PLAIN, id, CR_UNTRANSLATED, 0, 0, 0);
+}
+
+str rs_buy_note[14] = { "Done.", "That unit belongs to another commander.", "Not enough gold.",
+	"Unlock that unit's tier first.", "No room there.", "Already in progress: wait for its bar to fill.",
+	"Already at the maximum.", "Needs a higher tier first.", "Moved.", "Sold. Refunded 75%.",
+	"Morphed: this cell spawns as its new unit from the next wave.",
+	"Locked: place one of that unit on FORM (or morph one) to unlock its upgrades.",
+	"Already placed: you can field only one of that hero.",
+	"Squad full: sell a hero to place another." };
+str rs_up_group_name[RS_UP_GROUPS] = { "\c[RSRanged]RANGED \cu/ \c[RSGround]GROUND", "\c[RSAir]AIR", "\c[RSMelee]MELEE" };   // RS_CLR_* colours
+// Level colours: 0 grey, 1 green, 2 blue, 3 gold, 4 orange, 5 red.
+str rs_lv_color[6] = { "\cu", "\cd", "\ch", "\cf", "\ci", "\cg" };
+
+// ---------------------------------------------------------------- Unit list
+
+function int RS_Hud_UnitCount (int slot)
+{
+	int n = 0;
+	for (int u = 0; u < RS_UNIT_COUNT; u++) if (RS_Unit_Buyable(slot, u)) n++;
+	return n;
+}
+
+function int RS_Hud_UnitAt (int slot, int index)
+{
+	int n = 0;
+	for (int u = 0; u < RS_UNIT_COUNT; u++)
+	{
+		if (!RS_Unit_Buyable(slot, u)) continue;
+		if (n == index) return u;
+		n++;
+	}
+	return -1;
+}
+
+function int RS_Hud_FormationEmpty (int slot)
+{
+	for (int c = 0; c < RS_CELLS; c++) if (rs_form[slot][c] != RS_CELL_EMPTY) return 0;
+	return 1;
+}
+
+// "[###--]" pips in the level's colour.
+function str RS_Hud_Pips (int level, int max_level)
+{
+	str text = StrParam(s:"\cu[", s:rs_lv_color[level]);
+	for (int i = 0; i < max_level; i++)
+	{
+		if (i == level) text = StrParam(s:text, s:"\cu");
+		text = StrParam(s:text, s:"#");
+	}
+	if (level == max_level) text = StrParam(s:text, s:"\cu");
+	return StrParam(s:text, s:"]");
+}
+
+// Whether unit upgrade `up` belongs on `unit`'s panel: it covers the unit, the variant it
+// spawns as (v), or a unit it can morph into (the Riot Tank's upgrades on the Pig Cop's panel).
+function int RS_Hud_PanelCovers (int up, int unit, int v)
+{
+	int i, m;
+	if (rs_unitup_covers[up * RS_UNIT_COUNT + unit] || rs_unitup_covers[up * RS_UNIT_COUNT + v]) return 1;
+	for (i = 0; i < RS_UNITUP_COUNT; i++)
+	{
+		m = RS_Morph_At(unit, i);
+		if (m < 0) break;
+		if (rs_unitup_covers[up * RS_UNIT_COUNT + rs_unitup_tab[m][RS_UU_INTO]]) return 1;
+	}
+	return 0;
+}
+
+// The ARMY page's unit panel lists what can be bought for one unit type: its unit upgrades
+// (including those of the variant it spawns as, e.g. Fire Spit, and of the units it morphs
+// into), then its ability, then the abilities of the units it morphs into (the Riot Tank's
+// Siege Mortar). Row r returns the unit-upgrade index (>= 0), -2 - ability index for an
+// ability, or -1 past the end. Morphs themselves are on the FORM board, per unit.
+function int RS_Hud_PanelRow (int slot, int unit, int row)
+{
+	int n = 0, up, i, m, mab, v = RS_Unit_Variant(slot, unit), ab = rs_unit_tab[v][RS_UT_ABILITY];
+	for (up = 0; up < RS_UNITUP_COUNT; up++)
+	{
+		if (!RS_UnitUp_Allowed(slot, up)) continue;
+		if (!RS_Hud_PanelCovers(up, unit, v)) continue;
+		if (n == row) return up;
+		n++;
+	}
+	if (ab < 0) ab = rs_unit_tab[unit][RS_UT_ABILITY];
+	if (ab >= 0)
+	{
+		if (n == row) return -2 - ab;
+		n++;
+	}
+	for (i = 0; i < RS_UNITUP_COUNT; i++)
+	{
+		m = RS_Morph_At(unit, i);
+		if (m < 0) break;
+		mab = rs_unit_tab[rs_unitup_tab[m][RS_UU_INTO]][RS_UT_ABILITY];
+		if (mab < 0 || mab == ab || !RS_Unit_Allowed(slot, rs_unitup_tab[m][RS_UU_INTO])) continue;
+		if (n == row) return -2 - mab;
+		n++;
+	}
+	return -1;
+}
+
+// The unit the FORM page's MORPH menu is for: the picked (or held) placed unit, or -1.
+function int RS_Hud_MorphUnit (int slot)
+{
+	int anchor = rs_hud_tab[slot][RS_HS_PICK];
+	if (rs_hud_tab[slot][RS_HS_DRAGGING]) anchor = rs_hud_tab[slot][RS_HS_DRAG];
+	if (anchor < 0) return -1;
+	return rs_form[slot][anchor];
+}
+
+// ---------------------------------------------------------------- Hit testing
+
+function int RS_Hud_In (int px, int py, int x, int y, int w, int h)
+{
+	if (px < x || py < y) return 0;
+	if (px >= x + w || py >= y + h) return 0;
+	return 1;
+}
+
+function int RS_Hud_BlockX (int n)
+{
+	return RS_LEFT_X + n * (RS_BLOCK_W + RS_BLOCK_GAP);
+}
+
+function void RS_Hud_Hit (int slot, int kind, int arg)
+{
+	rs_hud_tab[slot][RS_HS_HOVER_KIND] = kind;
+	rs_hud_tab[slot][RS_HS_HOVER_ARG] = arg;
+}
+
+function int RS_Hud_UpKind (int n)
+{
+	switch (n)
+	{
+		case 0: return RS_UP_RANGED;
+		case 1: return RS_UP_GARMOR;
+		case 2: return RS_UP_AIR;
+		case 3: return RS_UP_AARMOR;
+		case 4: return RS_UP_MELEE;
+		case 5: return RS_UP_CARAPACE;
+	}
+	return RS_UP_FRENZY;
+}
+
+// The group of display row n: 0 ranged / ground, 1 air, 2 melee.
+function int RS_Hud_UpGroup (int n)
+{
+	if (n < 2) return 0;
+	if (n < 4) return 1;
+	return 2;
+}
+
+// Top of display row n: each group's heading sits above its first row.
+function int RS_Hud_UpRowY (int n)
+{
+	return RS_UP_Y + (RS_Hud_UpGroup(n) + 1) * RS_UP_HEAD_H + n * RS_UP_H;
+}
+
+function void RS_Hud_HitTest (int slot)
+{
+	int x = rs_hud_tab[slot][RS_HS_CX], y = rs_hud_tab[slot][RS_HS_CY], i, n;
+	RS_Hud_Hit(slot, RS_HIT_NONE, 0);
+	if (RS_SelfPlay_HitTest(slot, x, y)) return;     // dev self-play row (rs_selfplay.acs)
+
+	if (RS_Hud_In(x, y, RS_CLOSE_X, RS_TAB_Y, RS_CLOSE_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_CLOSE, 0); return; }
+	if (RS_Hud_In(x, y, RS_TAB1_X, RS_TAB_Y, RS_TAB_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_PAGE, RS_PAGE_ARMY); return; }
+	if (RS_Hud_In(x, y, RS_TAB2_X, RS_TAB_Y, RS_TAB_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_PAGE, RS_PAGE_FORM); return; }
+	if (RS_Hud_In(x, y, RS_TAB3_X, RS_TAB_Y, RS_TAB3_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_PAGE, RS_PAGE_RESEARCH); return; }
+
+	if (rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_ARMY)
+	{
+		n = RS_Hud_UnitCount(slot);
+		if (RS_Hud_In(x, y, RS_LEFT_X, RS_UNIT_Y, RS_UNIT_W, n * RS_UNIT_H))
+		{
+			RS_Hud_Hit(slot, RS_HIT_UNIT, (y - RS_UNIT_Y) / RS_UNIT_H);
+			return;
+		}
+		// The selected unit's upgrades and ability (RS_Hud_PanelRow); the hit arg is the real index.
+		if (rs_hud_tab[slot][RS_HS_SEL] >= 0)
+		{
+			for (i = 0; RS_Hud_PanelRow(slot, rs_hud_tab[slot][RS_HS_SEL], i) != -1; i++)
+			{
+				if (!RS_Hud_In(x, y, RS_PREVIEW_X, RS_PANEL_UP_Y + i * RS_LINE_H, RS_PANEL_UP_W, RS_LINE_H)) continue;
+				n = RS_Hud_PanelRow(slot, rs_hud_tab[slot][RS_HS_SEL], i);
+				if (n >= 0) RS_Hud_Hit(slot, RS_HIT_UNITUP, n);
+				else RS_Hud_Hit(slot, RS_HIT_RESEARCH, -2 - n);
+				return;
+			}
+		}
+		for (i = 0; i < RS_GEYSERS; i++)
+		{
+			if (RS_Hud_In(x, y, RS_Hud_BlockX(i), RS_BLOCK_Y, RS_BLOCK_W, RS_BLOCK_H)) { RS_Hud_Hit(slot, RS_HIT_GEYSER, i); return; }
+		}
+		if (RS_Hud_In(x, y, RS_Hud_BlockX(2), RS_BLOCK_Y, RS_BLOCK_W, RS_BLOCK_H)) RS_Hud_Hit(slot, RS_HIT_TIER, 0);
+		return;
+	}
+
+	if (rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_FORM)
+	{
+		if (RS_Hud_In(x, y, RS_SELL_X, RS_SELL_Y, RS_SELL_W, RS_SELL_H)) { RS_Hud_Hit(slot, RS_HIT_SELL, 0); return; }
+		// The MORPH menu's rows (RS_Hud_DrawForm), under the board.
+		n = RS_Hud_MorphUnit(slot);
+		for (i = 0; n >= 0 && RS_Morph_At(n, i) >= 0; i++)
+		{
+			if (RS_Hud_In(x, y, RS_FORM_X, RS_MORPH_Y + (i + 1) * RS_LINE_H, RS_MORPH_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_MORPH, RS_Morph_At(n, i)); return; }
+		}
+		if (RS_Hud_In(x, y, RS_FORM_X, RS_FORM_Y, RS_GRID_COLS * RS_CELL_W, RS_GRID_ROWS * RS_CELL_H))
+		{
+			RS_Hud_Hit(slot, RS_HIT_CELL, ((y - RS_FORM_Y) / RS_CELL_H) * RS_GRID_COLS + (x - RS_FORM_X) / RS_CELL_W);
+			return;
+		}
+		return;
+	}
+
+	for (i = 0; i < RS_UPGRADES; i++)
+	{
+		if (RS_Hud_In(x, y, RS_LEFT_X, RS_Hud_UpRowY(i), RS_ROW_W, RS_UP_H)) { RS_Hud_Hit(slot, RS_HIT_UPGRADE, RS_Hud_UpKind(i)); return; }
+	}
+	if (RS_Hud_In(x, y, RS_LEFT_X, RS_OPT_Y, RS_OPT_W, RS_LINE_H)) { RS_Hud_Hit(slot, RS_HIT_CMD, 0); return; }
+	if (RS_Hud_In(x, y, RS_LEFT_X, RS_OPT_Y + 20, RS_OPT_W, RS_LINE_H)) RS_Hud_Hit(slot, RS_HIT_INVERT, 0);
+}
+
+function int RS_Hud_Hovering (int slot, int kind, int arg)
+{
+	if (rs_hud_tab[slot][RS_HS_HOVER_KIND] != kind) return 0;
+	if (rs_hud_tab[slot][RS_HS_HOVER_ARG] != arg) return 0;
+	return 1;
+}
+
+// ---------------------------------------------------------------- Drawing
+
+#define RS_BAR_STEPS     20
+#define RS_BAR_W         102             // the next-wave bar ("W")
+#define RS_BAR_SMALL_W   62              // the tier ("T"), geyser ("G") and Final Battle ("F") bars
+#define RS_FINAL_BAR_X   377             // the Final Battle bar: right of the next-wave bar (320 + RS_BAR_W / 2 + 6)
+function void RS_Hud_Bar (int id, int x, int y, str kind, int done, int total)
+{
+	int step = RS_Max(0, RS_Min(RS_BAR_STEPS, done * RS_BAR_STEPS / RS_Max(1, total)));
+	RS_Hud_Font(StrParam(s:"RSB", s:kind, d:step));
+	RS_Hud_Put(id, (x << 16) + 0.1, (y << 16) + 0.1, -1, StrParam(s:"A"));
+	RS_Hud_Font("SMALLFONT");
+}
+
+// Tics a slot's tier research and geyser build have run (for RS_Hud_Bar).
+function int RS_Hud_TierDone (int slot)
+{
+	return RS_TIER_RESEARCH_SECONDS * 35 - rs_tier_research[slot];
+}
+
+function int RS_Hud_GasDone (int slot, int g)
+{
+	return rs_gas_len[slot][g] - rs_gas_left[slot][g];
+}
+
+// Text at virtual pixel (x, y), top-left aligned (the .1 fractions).
+function void RS_Hud_Text (int id, int x, int y, str text)
+{
+	RS_Hud_Put(id, (x << 16) + 0.1, (y << 16) + 0.1, -1, StrParam(s:text));
+}
+
+// Button / row text: gold arrow when hovered.
+function str RS_Hud_Hover (int is_hover, str text)
+{
+	if (is_hover) return StrParam(s:"\cf> \cj", s:text);
+	return StrParam(s:"\cj  ", s:text);
+}
+
+// The always-on status bar, in the strip above the Command panel (y < RS_PANEL_Y):
+//   top left    your gold, income, tier and geysers
+//   top middle  middle control, then the next wave's matchup (big): "<colour> <name> vs <colour> <name>",
+//               your team first, and the countdown under it
+//   top right   one line per ally seat: colour, gold, income, geysers, tier
+//   bottom right the binds
+#define RS_STATUS_L_X    8
+#define RS_STATUS_R_X    632
+#define RS_STATUS_LINE   10
+#define RS_STATUS_TIER_X 104             // the tier-research bar on the third status row (the geyser-build bar is at RS_STATUS_L_X)
+#define RS_BINDS_Y       388
+
+// Middle control as the slot's team sees it.
+function str RS_Hud_MiddleText (int slot)
+{
+	if (rs_mid_team == RS_Slot_Team(slot)) return StrParam(s:"\cdMIDDLE: YOURS  +", d:RS_MIDDLE_PCT, s:"% income");
+	if (rs_mid_team >= 0) return "\cgMIDDLE: ENEMY";
+	return "\cuMIDDLE: neutral";
+}
+
+function str RS_Hud_SeatColor (int s)
+{
+	return StrParam(s:"\c[", s:rs_slot_color_name[s], s:"]", s:rs_slot_color_name[s]);
+}
+
+function str RS_Hud_SeatTag (int s)
+{
+	if (s == RS_NO_SLOT) return "\cu-";
+	str col = StrParam(s:"\c[", s:rs_slot_color_name[s], s:"]");
+	if (rs_slot_player[s] != RS_AI) return StrParam(s:col, s:rs_slot_color_name[s], s:" \cj", n:rs_slot_player[s] + 1);
+	return StrParam(s:col, s:rs_slot_color_name[s], s:" \cjAI");
+}
+
+function void RS_Hud_StatusClear (void)
+{
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	for (int i = 0; i < RS_ID_STATUS_N; i++) RS_Hud_Blank(RS_ID_STATUS + i);
+}
+
+function void RS_Hud_Status (int slot)
+{
+	int id = RS_ID_STATUS, s, y = RS_BAR_Y, team = RS_Slot_Team(slot);
+	int wave_len = RS_Wave_Seconds() * 35;
+	str income = StrParam(s:"\cd+", d:RS_Income_PerMin(slot), s:"/min");
+	if (RS_Gas_Building(slot)) income = "\cgincome paused";
+	if (rs_wave_now == 0) wave_len = RS_First_Wave_Seconds() * 35;
+	str matchup = StrParam(s:RS_Hud_SeatTag(RS_Team_NextSlot(team)), s:" \cuvs ", s:RS_Hud_SeatTag(RS_Team_NextSlot(1 - team)));
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+
+	// Top left: you.
+	RS_Hud_Put(id++, (RS_STATUS_L_X << 16) + 0.1, (y << 16) + 0.1, -1, StrParam(s:"\cfGOLD ", d:rs_gold[slot], s:"   ", s:income));
+	RS_Hud_Put(id++, (RS_STATUS_L_X << 16) + 0.1, ((y + RS_STATUS_LINE) << 16) + 0.1, -1, StrParam(s:rs_lv_color[rs_tier[slot]], s:"TIER ", d:rs_tier[slot], s:"  \cngeysers ", d:rs_geyser[slot][0], s:"+", d:rs_geyser[slot][1]));
+	// A third row of bars, no seconds: the geyser build (the income pause), then the tier
+	// research, each with a short label after it. Cleared when nothing runs.
+	for (s = 0; s < 4; s++) RS_Hud_Blank(id + s);
+	// Two builds at once: the bar is the one that ends last (income resumes then), "gas x2".
+	int gas = RS_Gas_Longest(slot);
+	str gas_tag = "\cdgas";
+	if (RS_Gas_Building(slot) > 1) gas_tag = "\cdgas x2";
+	if (gas >= 0)
+	{
+		RS_Hud_Bar(id, RS_STATUS_L_X, y + 2 * RS_STATUS_LINE, "G", RS_Hud_GasDone(slot, gas), rs_gas_len[slot][gas]);
+		RS_Hud_Put(id + 1, ((RS_STATUS_L_X + RS_BAR_SMALL_W + 3) << 16) + 0.1, ((y + 2 * RS_STATUS_LINE) << 16) + 0.1, -1, StrParam(s:gas_tag));
+	}
+	if (rs_tier_research[slot] > 0)
+	{
+		RS_Hud_Bar(id + 2, RS_STATUS_TIER_X, y + 2 * RS_STATUS_LINE, "T", RS_Hud_TierDone(slot), RS_TIER_RESEARCH_SECONDS * 35);
+		RS_Hud_Put(id + 3, ((RS_STATUS_TIER_X + RS_BAR_SMALL_W + 3) << 16) + 0.1, ((y + 2 * RS_STATUS_LINE) << 16) + 0.1, -1, StrParam(s:"\chT", d:rs_tier[slot] + 1));
+	}
+	id += 4;
+
+	// Top middle: middle control, then the next wave's matchup in the big font, then the countdown.
+	RS_Hud_Put(id++, 320.0, ((y - 4) << 16) + 0.1, -1, StrParam(s:RS_Hud_MiddleText(slot)));
+	RS_Hud_Font("BIGFONT");
+	RS_Hud_Put(id++, 320.0, ((y + 4) << 16) + 0.1, -1, StrParam(s:matchup));
+	RS_Hud_Font("SMALLFONT");
+	// The next-wave bar fills up to the spawn, with the seconds left inside it (drawn first:
+	// lower ids draw on top).
+	// Once the Final Battle runs (rs_final.acs) no wave comes: a banner replaces the bar.
+	if (rs_final[RS_FB_ROUND])
+		RS_Hud_Put(id++, 320.0, ((y + 20) << 16) + 0.1, -1, StrParam(s:"\cgFINAL BATTLE"));
+	else
+	{
+		RS_Hud_Put(id++, 320.0, ((y + 20) << 16) + 0.1, -1, StrParam(s:"\cj", d:rs_wave_eta / 35 + 1));
+		RS_Hud_Bar(id++, 320 - RS_BAR_W / 2, y + 19, "W", wave_len - rs_wave_eta, wave_len);
+	}
+	// With a time limit: a red bar right of the wave bar fills up to the Final Battle, the
+	// time left beside it (minutes, seconds in the last minute).
+	if (rs_final[RS_FB_TOTAL] && !rs_final[RS_FB_ROUND])
+	{
+		RS_Hud_Bar(id++, RS_FINAL_BAR_X, y + 19, "F", rs_final[RS_FB_TOTAL] - rs_final[RS_FB_LEFT], rs_final[RS_FB_TOTAL]);
+		RS_Hud_Put(id++, ((RS_FINAL_BAR_X + RS_BAR_SMALL_W + 3) << 16) + 0.1, ((y + 19) << 16) + 0.1, -1, StrParam(s:"\cgfinal ", s:RS_Final_LeftText()));
+	}
+
+	// Top right: allies (every other active seat on your team, AI or player).
+	for (s = team * RS_SLOTS_PER_TEAM; s < (team + 1) * RS_SLOTS_PER_TEAM; s++)
+	{
+		if (s == slot || !rs_slot_active[s]) continue;
+		// Kept short (~200 px) so it stays clear of NEXT WAVE in the middle.
+		income = StrParam(s:"\cd+", d:RS_Income_PerMin(s), s:"/min");
+		if (RS_Gas_Building(s)) income = "\cgpaused";   // a geyser is building
+		RS_Hud_Put(id++, (RS_STATUS_R_X << 16) + 0.2, (y << 16) + 0.1, -1, StrParam(s:"\cj", s:rs_slot_color_name[s], s:" \cf", d:rs_gold[s], s:"g ", s:income,
+			s:" \cnG ", d:rs_geyser[s][0], s:"+", d:rs_geyser[s][1], s:" ", s:rs_lv_color[rs_tier[s]], s:"T", d:rs_tier[s]));
+		y += RS_STATUS_LINE;
+	}
+
+	// Bottom right: the binds.
+	RS_Hud_Put(id++, (RS_STATUS_R_X << 16) + 0.2, (RS_BINDS_Y << 16) + 0.1, -1, StrParam(s:"\cuB: \cjCommand"));
+	while (id < RS_ID_STATUS + RS_ID_STATUS_N) RS_Hud_Blank(id++);
+}
+
+function void RS_Hud_Clear (void)
+{
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	RS_Hud_Blank(RS_ID_CURSOR);
+	RS_Hud_Blank(RS_ID_PANEL);
+	for (int i = 0; i < RS_ID_TEXT_N; i++) RS_Hud_Blank(RS_ID_TEXT + i);
+	for (i = 0; i < RS_ID_ICON_N; i++) RS_Hud_Blank(RS_ID_ICON + i);
+}
+
+function void RS_Hud_DrawCursor (int slot)
+{
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	RS_Hud_Font("RSCURSOR");
+	RS_Hud_Put(RS_ID_CURSOR, (rs_hud_tab[slot][RS_HS_CX] << 16) + 0.1, (rs_hud_tab[slot][RS_HS_CY] << 16) + 0.1, -1, StrParam(s:"A"));
+	RS_Hud_Font("SMALLFONT");
+}
+
+function str RS_Cat_Name (int cat)
+{
+	if (cat == RS_CAT_AIR) return "Air";
+	if (cat == 0) return "Melee";
+	return "Ranged";
+}
+
+#define RS_CLR_MELEE      "\c[RSMelee]"
+#define RS_CLR_RANGED     "\c[RSRanged]"
+#define RS_CLR_AIR        "\c[RSAir]"
+#define RS_CLR_GROUND     "\c[RSGround]"
+#define RS_CLR_LIGHT      "\c[RSLight]"
+#define RS_CLR_ARMORED    "\c[RSArmored]"        // Direct Strike's "heavy"
+#define RS_CLR_MASSIVE    "\c[RSMassive]"
+#define RS_CLR_BIOLOGICAL "\c[RSBiological]"
+#define RS_CLR_MECHANICAL "\c[RSMechanical]"
+#define RS_CLR_PSIONIC    "\c[RSPsionic]"
+#define RS_CLR_HEROIC     "\c[RSHeroic]"
+#define RS_CLR_CLOAKED    "\ct"                 // rs_cloak.acs: shots pass it until the enemy fields a detector
+#define RS_CLR_DETECTOR   "\cv"
+#define RS_CLR_EXPLOSIVE  "\c[RSExplosive]"
+
+// The category name in its colour.
+function str RS_Cat_Text (int cat)
+{
+	if (cat == RS_CAT_AIR) return StrParam(s:RS_CLR_AIR, s:"Air");
+	if (cat == 0) return StrParam(s:RS_CLR_MELEE, s:"Melee");
+	return StrParam(s:RS_CLR_RANGED, s:"Ranged");
+}
+
+// A research upgrade's name with its kind word coloured, the rest white ("Melee Weapons").
+function str RS_Up_Text (int kind)
+{
+	switch (kind)
+	{
+		case RS_UP_MELEE:    return StrParam(s:RS_CLR_MELEE, s:"Melee \cjWeapons");
+		case RS_UP_RANGED:   return StrParam(s:RS_CLR_RANGED, s:"Ranged \cjWeapons");
+		case RS_UP_AIR:      return StrParam(s:RS_CLR_AIR, s:"Air \cjWeapons");
+		case RS_UP_GARMOR:   return StrParam(s:RS_CLR_GROUND, s:"Ground \cjArmor");
+		case RS_UP_AARMOR:   return StrParam(s:RS_CLR_AIR, s:"Air \cjArmor");
+		case RS_UP_CARAPACE: return StrParam(s:RS_CLR_MELEE, s:"Melee \cjCarapace");
+	}
+	return StrParam(s:RS_CLR_MELEE, s:"Melee \cjFrenzy");
+}
+
+// Army page preview: the unit under the cursor, else the selected one; -1 for none.
+function int RS_Hud_PreviewUnit (int slot)
+{
+	if (rs_hud_tab[slot][RS_HS_HOVER_KIND] == RS_HIT_UNIT) return RS_Hud_UnitAt(slot, rs_hud_tab[slot][RS_HS_HOVER_ARG]);
+	return rs_hud_tab[slot][RS_HS_SEL];
+}
+
+// Army page icons: one small icon per unit row (locked tiers faded) and the preview.
+function int RS_Hud_DrawArmyIcons (int slot, int id)
+{
+	int i, u, alpha, n = RS_Hud_UnitCount(slot);
+	SetHudSize(RS_HUD_W * RS_ROW_ICON_RES, RS_HUD_H * RS_ROW_ICON_RES, 0);
+	for (i = 0; i < n; i++)
+	{
+		u = RS_Hud_UnitAt(slot, i);
+		alpha = 1.0;
+		if (rs_unit_tab[u][RS_UT_TIER] > rs_tier[slot]) alpha = RS_ICON_GHOST;
+		else if (RS_Unit_Limit(slot, u)) alpha = RS_ICON_GHOST;   // a placed unique unit, or the hero cap reached
+		RS_Hud_Font(StrParam(s:"RSI", d:RS_Unit_Variant(slot, u)));
+		RS_Hud_Put(id++, ((RS_LEFT_X * RS_ROW_ICON_RES) << 16) + 0.1, (((RS_UNIT_Y + i * RS_UNIT_H) * RS_ROW_ICON_RES) << 16) + 0.1, alpha, StrParam(s:"A"));
+	}
+	u = RS_Hud_PreviewUnit(slot);
+	if (u >= 0)
+	{
+		SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+		RS_Hud_Font(StrParam(s:"RSI", d:RS_Unit_Variant(slot, u)));
+		RS_Hud_Put(id++, (RS_PREVIEW_X << 16) + 0.1, (RS_PREVIEW_Y << 16) + 0.1, -1, StrParam(s:"A"));
+	}
+	return id;
+}
+
+function void RS_Hud_RowIcon (int id, str graphic, int row)
+{
+	SetHudSize(RS_HUD_W * RS_ICON_RES, RS_HUD_H * RS_ICON_RES, 0);
+	RS_Hud_Font(graphic);
+	RS_Hud_Put(id, ((RS_PREVIEW_X * RS_ICON_RES) << 16) + 0.1, (((RS_PANEL_UP_Y + row * RS_LINE_H - 2) * RS_ICON_RES) << 16) + 0.1, -1, StrParam(s:"A"));
+	RS_Hud_Font("SMALLFONT");
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+}
+
+// The unit panel's upgrade and ability rows under the preview, each with its icon. Buyable for
+// the selected unit; a unit only hovered shows its rows greyed (click it to buy). A row whose
+// unit is not on the board yet (RS_Field_Value) stays listed, greyed, with its price and
+// "(place one)", or "(morph one)" for a morph's unit's row (the Riot Tank's Siege Mortar on the
+// Pig Cop's panel); clicking it says why on the status line (RS_BUY_NOUNIT). Returns the next
+// free text id.
+function int RS_Hud_DrawPanel (int slot, int unit, int id)
+{
+	int i, k, owned = unit == rs_hud_tab[slot][RS_HS_SEL], v = RS_Unit_Variant(slot, unit);
+	str why;
+	str text, head = "\cuUPGRADES  (units already out get them)";
+	if (!owned) head = "\cuUPGRADES  (click the unit to buy)";
+	if (RS_Hud_PanelRow(slot, unit, 0) == -1) head = "\cuNo upgrades for this unit.";
+	RS_Hud_Text(id++, RS_PREVIEW_X, RS_PANEL_UP_Y - RS_LINE_H, head);
+	for (i = 0; RS_Hud_PanelRow(slot, unit, i) != -1; i++)
+	{
+		k = RS_Hud_PanelRow(slot, unit, i);
+		if (k >= 0)
+		{
+			text = StrParam(s:rs_unitup_name[k], s:"  ");
+			why = "(morph one)";
+			if (rs_unitup_covers[k * RS_UNIT_COUNT + unit] || rs_unitup_covers[k * RS_UNIT_COUNT + v]) why = "(place one)";
+			if (rs_unitup[slot][k]) text = StrParam(s:text, s:"\cdBOUGHT");
+			else if (!RS_Field_Value(slot, k, -1)) text = StrParam(s:"\cu", s:text, d:RS_UnitUp_Price(slot, k), s:"g \cg", s:why);
+			else
+			{
+				text = StrParam(s:text, s:"\cjbuy \cf", d:RS_UnitUp_Price(slot, k), s:"g");
+				if (rs_tier[slot] < RS_UnitUp_Tier(k)) text = StrParam(s:text, s:" \cg(needs T", d:RS_UnitUp_Tier(k), s:")");
+			}
+			if (!owned) text = StrParam(s:"\cu", s:text);
+			else text = RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_UNITUP, k), text);
+		}
+		else
+		{
+			k = -2 - k;
+			text = StrParam(s:rs_ability_name[k], s:" \cu(autocast)  ");
+			// An upgrade sold under its own name (Shoulder Missiles); hovering it names the ability
+			// (rs_ability_detail on the status line). The row has no room for both names.
+			if (StrLen(rs_ability_upgrade[k])) text = StrParam(s:rs_ability_upgrade[k], s:" \cu(autocast)  ");
+			why = "(morph one)";
+			if (rs_unit_tab[unit][RS_UT_ABILITY] == k || rs_unit_tab[v][RS_UT_ABILITY] == k) why = "(place one)";
+			if (rs_research[slot][k]) text = StrParam(s:text, s:"\cdBOUGHT");
+			else if (!RS_Field_Value(slot, -1, k))
+			{
+				// Locked: no room for "(autocast)" beside the reason.
+				text = StrParam(s:rs_ability_name[k], s:"  ");
+				if (StrLen(rs_ability_upgrade[k])) text = StrParam(s:rs_ability_upgrade[k], s:"  ");
+				text = StrParam(s:"\cu", s:text, d:rs_ability_cost[k], s:"g \cg", s:why);
+			}
+			else text = StrParam(s:text, s:"\cjbuy \cf", d:rs_ability_cost[k], s:"g");
+			if (!owned) text = StrParam(s:"\cu", s:text);
+			else text = RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_RESEARCH, k), text);
+			RS_Hud_RowIcon(id++, StrParam(s:"RSAB", d:k), i);
+			RS_Hud_Text(id++, RS_PREVIEW_X + RS_AB_ICON_W, RS_PANEL_UP_Y + i * RS_LINE_H, text);
+			continue;
+		}
+		RS_Hud_RowIcon(id++, StrParam(s:"RSUU", d:k), i);
+		RS_Hud_Text(id++, RS_PREVIEW_X + RS_AB_ICON_W, RS_PANEL_UP_Y + i * RS_LINE_H, text);
+	}
+	return id;
+}
+
+function int RS_Hud_ArmyHP (int slot, int v, int id, int y)
+{
+	int k, hp = rs_unit_tab[v][RS_UT_HP], cat = rs_unit_tab[v][RS_UT_CAT], taken = 1000;   // damage taken, per mille
+	str text = StrParam(s:"\cj", d:hp);
+	for (k = RS_UP_GARMOR; k <= RS_UP_CARAPACE; k++)
+		if (rs_up[slot][k] > 0 && RS_Up_Covers(k, cat)) taken = taken * (100 - rs_up_pct[rs_up[slot][k]]) / 100;
+	for (k = 0; k < RS_UNITUP_COUNT; k++)
+		if (rs_unitup[slot][k] && rs_unitup_tab[k][RS_UU_ARMOR] && rs_unitup_covers[k * RS_UNIT_COUNT + v])
+			taken = taken * (100 - rs_unitup_tab[k][RS_UU_ARMOR]) / 100;
+	// "400  armor -51% = 816": the panel has room for no more (the biggest, 6000 HP, ends near its edge).
+	if (taken < 1000) text = StrParam(s:text, s:"\cu  armor \cd-", d:(1000 - taken + 5) / 10, s:"%\cu = \cd", d:hp * 1000 / taken);
+	RS_Hud_LookIcon(id++, "RSHPICON", RS_PREVIEW_TEXT_X, y - 2);
+	RS_Hud_Text(id++, RS_PREVIEW_TEXT_X + RS_AB_ICON_W, y, text);
+	return id;
+}
+
+// Army page. Returns the next free text id.
+function int RS_Hud_DrawArmy (int slot, int id)
+{
+	int i, u, v, n, lvl, x;
+	str text, color;
+
+	if (rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_HEROCAP] > 0)
+		RS_Hud_Text(id++, RS_LEFT_X, RS_UNIT_Y - 16, StrParam(s:"\cuHEROES \cf", d:RS_Hero_Count(slot), s:"/",
+			d:rs_cmd_tab[rs_slot_cmd[slot]][RS_CT_HEROCAP], s:"\cu  (click to select)"));
+	else RS_Hud_Text(id++, RS_LEFT_X, RS_UNIT_Y - 16, "\cuUNITS  (click to select)");
+	n = RS_Hud_UnitCount(slot);
+	for (i = 0; i < n; i++)
+	{
+		u = RS_Hud_UnitAt(slot, i);
+		color = "\cj";
+		v = RS_Unit_Variant(slot, u);
+		if (RS_Unit_Price(slot, u) > rs_gold[slot]) color = "\cu";
+		if (RS_Hud_Hovering(slot, RS_HIT_UNIT, i)) color = "\cf";
+		if (u == rs_hud_tab[slot][RS_HS_SEL]) color = "\cd";
+		text = StrParam(s:color, s:RS_Unit_Label(slot, v), s:"  ", s:rs_lv_color[rs_unit_tab[u][RS_UT_TIER]], s:"T", d:rs_unit_tab[u][RS_UT_TIER],
+			s:"  \cf", d:RS_Unit_Price(slot, u), s:"g");
+		if (rs_unit_tab[u][RS_UT_TIER] > rs_tier[slot]) text = StrParam(s:"\cu", s:rs_unit_name[u], s:"  \cgT", d:rs_unit_tab[u][RS_UT_TIER], s:" locked");
+		else if (rs_unit_tab[u][RS_UT_LIMIT])
+		{
+			// Hero rules (RS_Unit_Limit): a placed unique unit and a full squad grey their rows. The
+			// selected unit keeps its green, so its panel still reads as open.
+			lvl = RS_Unit_Limit(slot, u);
+			if (u == rs_hud_tab[slot][RS_HS_SEL]) color = "\cd"; else color = "\cu";
+			if (lvl == RS_BUY_UNIQUE) text = StrParam(s:color, s:RS_Unit_Label(slot, v), s:"  \cdplaced");
+			else if (lvl == RS_BUY_HEROCAP) text = StrParam(s:color, s:RS_Unit_Label(slot, v), s:"  \cgsquad full");
+		}
+		// Cloak and detection (rs_cloak.acs): the roster's detector and its cloaked units are marked.
+		if (rs_unit_tab[v][RS_UT_TYPES] & RS_TYPE_DETECTOR) text = StrParam(s:text, s:"  ", s:RS_CLR_DETECTOR, s:"detector");
+		if (rs_unit_tab[v][RS_UT_TYPES] & RS_TYPE_CLOAKED) text = StrParam(s:text, s:"  ", s:RS_CLR_CLOAKED, s:"cloaked");
+		RS_Hud_Text(id++, RS_LEFT_X + RS_ROW_ICON_W, RS_UNIT_Y + i * RS_UNIT_H, text);
+	}
+
+	// Preview text beside the big icon (RS_Hud_DrawIcons draws the icon).
+	u = RS_Hud_PreviewUnit(slot);
+	if (u >= 0)
+	{
+		v = RS_Unit_Variant(slot, u);
+		RS_Hud_Text(id++, RS_PREVIEW_TEXT_X, RS_PREVIEW_Y, StrParam(s:"\cd", s:RS_Unit_Label(slot, v)));
+		id = RS_Hud_ArmyHP(slot, v, id, RS_PREVIEW_Y + RS_LINE_H);
+		RS_Hud_Text(id++, RS_PREVIEW_TEXT_X, RS_PREVIEW_Y + 2 * RS_LINE_H, StrParam(s:rs_lv_color[rs_unit_tab[u][RS_UT_TIER]], s:"Tier ",
+			d:rs_unit_tab[u][RS_UT_TIER], s:"  \cf", d:RS_Unit_Price(slot, u), s:"g"));
+		RS_Hud_Text(id++, RS_PREVIEW_TEXT_X, RS_PREVIEW_Y + 3 * RS_LINE_H, StrParam(s:"\cuattack ", s:RS_Cat_Text(rs_unit_tab[v][RS_UT_CAT])));
+		RS_Hud_Text(id++, RS_PREVIEW_TEXT_X, RS_PREVIEW_Y + 4 * RS_LINE_H, RS_Hud_LookTypes(v));
+		id = RS_Hud_DrawPanel(slot, u, id);
+	}
+
+	// Geysers: level pips, current bonus, and what the next level costs and adds.
+	for (i = 0; i < RS_GEYSERS; i++)
+	{
+		lvl = rs_geyser[slot][i];
+		x = RS_Hud_BlockX(i);
+		text = RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_GEYSER, i), StrParam(s:"\cnGEYSER ", d:i + 1, s:"  ", s:RS_Hud_Pips(lvl, RS_GEYSER_MAX)));
+		// The geyser key G (RS_IN_GAS) buys next: named on its block while it can.
+		if (RS_Hud_GasPick(slot) == i && lvl < RS_GEYSER_MAX && rs_gas_left[slot][i] <= 0) text = StrParam(s:text, s:"  \cuG: gas");
+		RS_Hud_Text(id++, x, RS_BLOCK_Y, text);
+		RS_Hud_Text(id++, x + 10, RS_BLOCK_Y + RS_LINE_H, StrParam(s:rs_lv_color[lvl], s:"Lv", d:lvl,
+			s:"  \cd+", d:lvl * RS_GEYSER_PCT, s:"% income"));
+		if (lvl >= RS_GEYSER_MAX) text = "\cfMAXED";
+		else text = StrParam(s:"\cjUpgrade to ", s:rs_lv_color[lvl + 1], s:"Lv", d:lvl + 1, s:"\cj for \cf", d:RS_Geyser_Cost(slot), s:"g");
+		// Building: its bar instead of the offer. Each geyser builds on its own, so both can at once.
+		if (rs_gas_left[slot][i] > 0)
+		{
+			text = "\cgBuilding";
+			RS_Hud_Bar(id++, x + 64, RS_BLOCK_Y + 2 * RS_LINE_H, "G", RS_Hud_GasDone(slot, i), rs_gas_len[slot][i]);
+		}
+		RS_Hud_Text(id++, x + 10, RS_BLOCK_Y + 2 * RS_LINE_H, text);
+	}
+
+	// Tier unlock
+	lvl = rs_tier[slot];
+	x = RS_Hud_BlockX(2);
+	RS_Hud_Text(id++, x, RS_BLOCK_Y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_TIER, 0),
+		StrParam(s:"\ckTIER  ", s:RS_Hud_Pips(lvl, RS_TIER_MAX))));
+	RS_Hud_Text(id++, x + 10, RS_BLOCK_Y + RS_LINE_H, StrParam(s:rs_lv_color[lvl], s:"Tier ", d:lvl, s:"\cj units unlocked"));
+	if (lvl >= RS_TIER_MAX) text = "\cfAll tiers unlocked";
+	else if (rs_tier_research[slot] > 0)
+	{
+		text = StrParam(s:rs_lv_color[lvl + 1], s:"Tier ", d:lvl + 1);
+		RS_Hud_Bar(id++, x + 64, RS_BLOCK_Y + 2 * RS_LINE_H, "T", RS_Hud_TierDone(slot), RS_TIER_RESEARCH_SECONDS * 35);
+	}
+	else text = StrParam(s:"\cjUnlock ", s:rs_lv_color[lvl + 1], s:"Tier ", d:lvl + 1, s:"\cj for \cf", d:rs_tier_cost[lvl + 1], s:"g");
+	RS_Hud_Text(id++, x + 10, RS_BLOCK_Y + 2 * RS_LINE_H, text);
+	return id;
+}
+
+// Research page. Returns the next free text id.
+function int RS_Hud_DrawResearch (int slot, int id)
+{
+	int n, i, y, lvl;
+	str text;
+
+	RS_Hud_Text(id++, RS_LEFT_X, RS_UP_Y - 16, "\cuUPGRADES  (apply to new spawns of that kind)");
+	for (n = 0; n < RS_UPGRADES; n++)
+	{
+		i = RS_Hud_UpKind(n);
+		y = RS_Hud_UpRowY(n);
+		if (n == 0 || RS_Hud_UpGroup(n) != RS_Hud_UpGroup(n - 1))
+			RS_Hud_Text(id++, RS_LEFT_X, y - RS_UP_HEAD_H, rs_up_group_name[RS_Hud_UpGroup(n)]);
+		SetHudSize(RS_HUD_W * RS_ICON_RES, RS_HUD_H * RS_ICON_RES, 0);
+		RS_Hud_Font(StrParam(s:"RSUP", d:i));
+		RS_Hud_Put(id++, ((RS_LEFT_X * RS_ICON_RES) << 16) + 0.1, (((y - 4) * RS_ICON_RES) << 16) + 0.1, -1, StrParam(s:"A"));
+		RS_Hud_Font("SMALLFONT");
+		SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+		lvl = rs_up[slot][i];
+		text = StrParam(s:RS_Up_Text(i), s:"  ", s:RS_Hud_Pips(lvl, RS_Up_Levels(i)), s:"  ", s:rs_lv_color[lvl],
+			s:"Lv", d:lvl);
+		if (i <= RS_UP_AIR) text = StrParam(s:text, s:" \cd+", d:rs_up_pct[lvl], s:"% damage");
+		else if (i == RS_UP_FRENZY) text = StrParam(s:text, s:" \cd+", d:lvl * RS_FRENZY_RATE, s:"% melee attack, +", d:RS_FRENZY_SPEED_PCT - 100, s:"% move speed");
+		else if (i == RS_UP_CARAPACE) text = StrParam(s:text, s:" \cd-", d:rs_up_pct[lvl], s:"% damage taken (melee)");
+		else text = StrParam(s:text, s:" \cd-", d:rs_up_pct[lvl], s:"% damage taken");
+		if (lvl >= RS_Up_Levels(i)) text = StrParam(s:text, s:"   \cfMAXED");
+		else
+		{
+			text = StrParam(s:text, s:"   \cjnext \cf", d:rs_up_cost[lvl + 1], s:"g");
+			if (rs_tier[slot] < rs_up_tier_req[lvl + 1]) text = StrParam(s:text, s:" \cg(needs Tier ", d:rs_up_tier_req[lvl + 1], s:")");
+		}
+		RS_Hud_Text(id++, RS_LEFT_X + RS_UP_ICON_W, y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_UPGRADE, i), text));
+	}
+
+	RS_Hud_Text(id++, RS_LEFT_X, RS_UUP_Y, "\cuUnit upgrades and abilities: select the unit on the \cjARMY\cu tab.");
+
+	text = StrParam(s:"Commander: \cd", s:rs_cmd_name[rs_slot_cmd[slot]]);
+	if (RS_Hud_FormationEmpty(slot)) text = StrParam(s:text, s:"  \cu(click to switch, before buying)");
+	else text = StrParam(s:text, s:"  \cu(locked in)");
+	RS_Hud_Text(id++, RS_LEFT_X, RS_OPT_Y, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_CMD, 0), text));
+	text = "Invert mouse: \cuoff";
+	if (rs_hud_tab[slot][RS_HS_INVERT]) text = "Invert mouse: \cdon";
+	RS_Hud_Text(id++, RS_LEFT_X, RS_OPT_Y + 20, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_INVERT, 0), text));
+	return id;
+}
+
+// One board label. Units are icons (RS_Hud_DrawIcons); a label marks only an empty cell,
+// or "+" when the cursor is over one with nothing to place or move.
+function str RS_Hud_CellLabel (int slot, int cell)
+{
+	if (RS_Grid_Anchor(slot, cell) >= 0) return "";
+	if (!RS_Hud_Hovering(slot, RS_HIT_CELL, cell)) return "\cu.";
+	if (rs_hud_tab[slot][RS_HS_DRAGGING] || rs_hud_tab[slot][RS_HS_SEL] >= 0) return "";
+	return "\cf+";
+}
+
+// One icon-sized graphic with its top-left corner on a board cell (icon pixel coordinates).
+function void RS_Hud_IconAt (int id, str graphic, int cell, int alpha)
+{
+	RS_Hud_Font(graphic);
+	RS_Hud_Put(id, (((RS_FORM_X + (cell % RS_GRID_COLS) * RS_CELL_W) * RS_ICON_RES) << 16) + 0.1, (((RS_FORM_Y + (cell / RS_GRID_COLS) * RS_CELL_H) * RS_ICON_RES) << 16) + 0.1, alpha, StrParam(s:"A"));
+}
+
+// Board icons on the FORM page (the ARMY page has its row icons and preview); every icon id
+// is cleared on the Research page. Frames have
+// the lowest ids, so they draw over the icons: one on the picked or held unit, one on the
+// unit or preview under the cursor. Then the preview, then the placed units.
+function void RS_Hud_DrawIcons (int slot)
+{
+	int id = RS_ID_ICON, cell, anchor, pick = -1, hover = -1, hover_unit = -1, ghost = 0, alpha, morph_unit, k;
+	if (rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_ARMY)
+	{
+		id = RS_Hud_DrawArmyIcons(slot, id);
+		RS_Hud_Font("SMALLFONT");
+		SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	}
+	if (rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_FORM)
+	{
+		SetHudSize(RS_HUD_W * RS_ICON_RES, RS_HUD_H * RS_ICON_RES, 0);
+		if (rs_hud_tab[slot][RS_HS_PICK] >= 0) pick = rs_hud_tab[slot][RS_HS_PICK];
+		if (rs_hud_tab[slot][RS_HS_DRAGGING]) pick = rs_hud_tab[slot][RS_HS_DRAG];
+		if (rs_hud_tab[slot][RS_HS_HOVER_KIND] == RS_HIT_CELL)
+		{
+			cell = rs_hud_tab[slot][RS_HS_HOVER_ARG];
+			anchor = RS_Grid_Anchor(slot, cell);
+			if (rs_hud_tab[slot][RS_HS_DRAGGING]) { hover = cell; hover_unit = RS_Unit_Variant(slot, rs_form[slot][rs_hud_tab[slot][RS_HS_DRAG]]); ghost = 1; }
+			else if (anchor >= 0) { hover = anchor; hover_unit = RS_Unit_Variant(slot, rs_form[slot][anchor]); }
+			else if (rs_hud_tab[slot][RS_HS_SEL] >= 0) { hover = cell; hover_unit = RS_Unit_Variant(slot, rs_hud_tab[slot][RS_HS_SEL]); ghost = 1; }
+		}
+		if (pick >= 0)
+		{
+			if (rs_form[slot][pick] >= 0) RS_Hud_IconAt(id++, StrParam(s:"RSIF", d:rs_unit_tab[rs_form[slot][pick]][RS_UT_CELLS]), pick, 1.0);
+		}
+		if (hover_unit >= 0) RS_Hud_IconAt(id++, StrParam(s:"RSIF", d:rs_unit_tab[hover_unit][RS_UT_CELLS]), hover, 1.0);
+		if (ghost) RS_Hud_IconAt(id++, StrParam(s:"RSI", d:hover_unit), hover, RS_ICON_GHOST);
+		// The MORPH menu rows' icons (RS_Hud_DrawMorph): the new unit's, a quarter size like the ARMY rows.
+		morph_unit = RS_Hud_MorphUnit(slot);
+		if (morph_unit >= 0)
+		{
+			SetHudSize(RS_HUD_W * RS_ROW_ICON_RES, RS_HUD_H * RS_ROW_ICON_RES, 0);
+			for (k = 0; RS_Morph_At(morph_unit, k) >= 0; k++)
+			{
+				RS_Hud_Font(StrParam(s:"RSI", d:rs_unitup_tab[RS_Morph_At(morph_unit, k)][RS_UU_INTO]));
+				RS_Hud_Put(id++, ((RS_FORM_X * RS_ROW_ICON_RES) << 16) + 0.1, (((RS_MORPH_Y + (k + 1) * RS_LINE_H) * RS_ROW_ICON_RES) << 16) + 0.1, -1, StrParam(s:"A"));
+			}
+			SetHudSize(RS_HUD_W * RS_ICON_RES, RS_HUD_H * RS_ICON_RES, 0);
+		}
+		for (cell = 0; cell < RS_CELLS; cell++)
+		{
+			if (rs_form[slot][cell] < 0) continue;
+			alpha = 1.0;
+			if (rs_hud_tab[slot][RS_HS_DRAGGING] && rs_hud_tab[slot][RS_HS_DRAG] == cell) alpha = RS_ICON_GHOST;
+			RS_Hud_IconAt(id++, StrParam(s:"RSI", d:RS_Unit_Variant(slot, rs_form[slot][cell])), cell, alpha);
+		}
+		RS_Hud_Font("SMALLFONT");
+		SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	}
+	while (id < RS_ID_ICON + RS_ID_ICON_N) RS_Hud_Blank(id++);
+}
+
+function int RS_Hud_DrawMorph (int slot, int id)
+{
+	int unit = RS_Hud_MorphUnit(slot), i, up, into;
+	str text;
+	if (unit < 0 || RS_Morph_At(unit, 0) < 0) return id;
+	RS_Hud_Text(id++, RS_FORM_X, RS_MORPH_Y, StrParam(s:"\cuMORPH THIS \cd", s:RS_Unit_Label(slot, unit),
+		s:"\cu  (this one only; it spawns as the new unit from the next wave)"));
+	for (i = 0; RS_Morph_At(unit, i) >= 0; i++)
+	{
+		up = RS_Morph_At(unit, i);
+		into = rs_unitup_tab[up][RS_UU_INTO];
+		text = StrParam(s:rs_unit_name[into], s:"  ", s:rs_lv_color[rs_unit_tab[into][RS_UT_TIER]], s:"T", d:rs_unit_tab[into][RS_UT_TIER],
+			s:"  \cj+\cf", d:rs_unitup_tab[up][RS_UU_COST], s:"g");
+		if (rs_tier[slot] < rs_unit_tab[into][RS_UT_TIER]) text = StrParam(s:text, s:" \cg(needs Tier ", d:rs_unit_tab[into][RS_UT_TIER], s:")");
+		else if (rs_gold[slot] < rs_unitup_tab[up][RS_UU_COST]) text = StrParam(s:"\cu", s:text);
+		RS_Hud_Text(id++, RS_FORM_X + RS_ROW_ICON_W, RS_MORPH_Y + (i + 1) * RS_LINE_H, RS_Hud_Hover(RS_Hud_Hovering(slot, RS_HIT_MORPH, up), text));
+	}
+	return id;
+}
+
+// Formation page. Returns the next free text id.
+function int RS_Hud_DrawForm (int slot, int id)
+{
+	int row, col, cell, n, anchor, refund;
+	str label, color, sell;
+	n = 0;
+	refund = 0;
+	label = "SELL";
+	color = "\cu";
+	for (cell = 0; cell < RS_CELLS; cell++) if (rs_form[slot][cell] >= 0) n++;
+	RS_Hud_Text(id++, RS_FORM_X, RS_SELL_Y, StrParam(s:"\cuFORMATION  ", d:n, s:"/", d:RS_CELLS, s:"   top row = front"));
+	anchor = rs_hud_tab[slot][RS_HS_PICK];
+	if (rs_hud_tab[slot][RS_HS_DRAGGING]) anchor = rs_hud_tab[slot][RS_HS_DRAG];
+	// && does not short-circuit, so the array read has to be its own test.
+	if (anchor >= 0)
+	{
+		if (rs_form[slot][anchor] >= 0)
+		{
+			refund = RS_Sell_Refund(slot, anchor);
+			label = StrParam(s:"SELL ", d:refund, s:"g");
+			color = "\cg";
+		}
+	}
+	if (RS_Hud_Hovering(slot, RS_HIT_SELL, 0)) color = "\cf";
+	sell = StrParam(s:color, s:label);
+	RS_Hud_Text(id++, RS_SELL_X, RS_SELL_Y, sell);
+	id = RS_Hud_DrawMorph(slot, id);
+	for (row = 0; row < RS_GRID_ROWS; row++)
+		for (col = 0; col < RS_GRID_COLS; col++)
+		{
+			cell = row * RS_GRID_COLS + col;
+			RS_Hud_Text(id++, RS_FORM_X + col * RS_CELL_W, RS_FORM_Y + row * RS_CELL_H, RS_Hud_CellLabel(slot, cell));
+		}
+	return id;
+}
+
+function void RS_Hud_Draw (int slot)
+{
+	int id = RS_ID_TEXT;
+	str text, tab1 = "\cu ARMY ", tab2 = "\cu FORM ", tab3 = "\cu RESEARCH ";
+
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	RS_Hud_Font("RSPANEL");
+	RS_Hud_Put(RS_ID_PANEL, (RS_PANEL_X << 16) + 0.1, (RS_PANEL_Y << 16) + 0.1, 0.85, StrParam(s:"A"));
+	RS_Hud_Font("SMALLFONT");
+
+	if (rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_ARMY) tab1 = "\cf[ARMY]";
+	else if (rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_FORM) tab2 = "\cf[FORM]";
+	else tab3 = "\cf[RESEARCH]";
+	if (RS_Hud_Hovering(slot, RS_HIT_PAGE, RS_PAGE_ARMY)) tab1 = StrParam(s:"\ck", s:tab1);
+	if (RS_Hud_Hovering(slot, RS_HIT_PAGE, RS_PAGE_FORM)) tab2 = StrParam(s:"\ck", s:tab2);
+	if (RS_Hud_Hovering(slot, RS_HIT_PAGE, RS_PAGE_RESEARCH)) tab3 = StrParam(s:"\ck", s:tab3);
+	RS_Hud_Text(id++, RS_TAB1_X, RS_TAB_Y, tab1);
+	RS_Hud_Text(id++, RS_TAB2_X, RS_TAB_Y, tab2);
+	RS_Hud_Text(id++, RS_TAB3_X, RS_TAB_Y, tab3);
+	RS_Hud_Text(id++, RS_CMD_X, RS_TAB_Y, StrParam(s:"\cj", s:rs_cmd_name[rs_slot_cmd[slot]],
+		s:" \cu", s:rs_team_name[RS_Slot_Team(slot)]));
+	text = "\cj[X]";
+	if (RS_Hud_Hovering(slot, RS_HIT_CLOSE, 0)) text = "\cf[X]";
+	RS_Hud_Text(id++, RS_CLOSE_X, RS_TAB_Y, text);
+	RS_Hud_Text(id++, RS_LEFT_X, 52, StrParam(s:"\cuIncome: base ", d:RS_INCOME_PER_MIN, s:"/min  \cd+",
+		d:RS_Geyser_Levels(slot) * RS_GEYSER_PCT, s:"% geysers  \cd+", d:RS_Income_Pct(slot) - RS_Geyser_Levels(slot) * RS_GEYSER_PCT,
+		s:"% middle  \cu=  \cd", d:RS_Income_PerMin(slot), s:"/min"));
+
+	if (rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_ARMY) id = RS_Hud_DrawArmy(slot, id);
+	else if (rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_FORM) id = RS_Hud_DrawForm(slot, id);
+	else id = RS_Hud_DrawResearch(slot, id);
+
+	// Status line. A result (no gold, moved, sold) wins. Otherwise say what this page does.
+	text = "\cuB: close   1 2 3: ARMY FORM RESEARCH";
+	if (rs_hud_tab[slot][RS_HS_NOTE] > 0) text = StrParam(s:"\cg", s:rs_buy_note[rs_hud_tab[slot][RS_HS_NOTE]]);
+	else if (rs_hud_tab[slot][RS_HS_HOVER_KIND] == RS_HIT_GEYSER)
+		text = StrParam(s:"\cjNext level \cd+", d:RS_GEYSER_PCT, s:"%\cj income; \cgno income for ", d:RS_Geyser_Stall(slot), s:"s\cj while it builds.");
+	else if (rs_hud_tab[slot][RS_HS_HOVER_KIND] == RS_HIT_TIER)
+		text = StrParam(s:"\cjA tier researches for ", d:RS_TIER_RESEARCH_SECONDS, s:"s, then its units and upgrade levels unlock.");
+	else if ((rs_hud_tab[slot][RS_HS_HOVER_KIND] == RS_HIT_UNITUP || rs_hud_tab[slot][RS_HS_HOVER_KIND] == RS_HIT_MORPH)
+		&& rs_hud_tab[slot][RS_HS_HOVER_ARG] >= 0 && rs_hud_tab[slot][RS_HS_HOVER_ARG] < RS_UNITUP_COUNT)
+		text = StrParam(s:"\cj", s:rs_unitup_detail[rs_hud_tab[slot][RS_HS_HOVER_ARG]]);
+	else if (rs_hud_tab[slot][RS_HS_HOVER_KIND] == RS_HIT_RESEARCH && rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_ARMY
+		&& rs_hud_tab[slot][RS_HS_HOVER_ARG] >= 0 && rs_hud_tab[slot][RS_HS_HOVER_ARG] < RS_ABILITY_COUNT
+		&& StrLen(rs_ability_detail[rs_hud_tab[slot][RS_HS_HOVER_ARG]]))
+		text = StrParam(s:"\cj", s:rs_ability_detail[rs_hud_tab[slot][RS_HS_HOVER_ARG]]);
+	else if (rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_FORM)
+	{
+		if (rs_hud_tab[slot][RS_HS_DRAGGING]) text = "\cjDrop on a cell to move it, or on SELL to refund 75%.";
+		else if (RS_Hud_MorphUnit(slot) >= 0 && RS_Morph_At(RS_Hud_MorphUnit(slot), 0) >= 0)
+			text = "\cjDrag it to another cell, click SELL to refund 75%, or MORPH it below.";
+		else if (rs_hud_tab[slot][RS_HS_PICK] >= 0) text = "\cjDrag it to another cell. Click SELL to refund 75%.";
+		else if (rs_hud_tab[slot][RS_HS_SEL] >= 0) text = StrParam(s:"\cjClick an empty cell to place \cd", s:RS_Unit_Label(slot, rs_hud_tab[slot][RS_HS_SEL]), s:"\cj. Drag a unit to move it.");
+		else text = "\cjDrag a unit to move it. Click a unit, then SELL, to refund 75%.";
+	}
+	else if (rs_hud_tab[slot][RS_HS_SEL] >= 0 && rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_ARMY)
+	{
+		// A unit with a board note (units.toml `note`) shows it instead of the placing hint.
+		if (StrLen(RS_Unit_Note(rs_hud_tab[slot][RS_HS_SEL])))
+			text = StrParam(s:"\cd", s:RS_Unit_Label(slot, rs_hud_tab[slot][RS_HS_SEL]), s:"\cj: ", s:RS_Unit_Note(rs_hud_tab[slot][RS_HS_SEL]));
+		else text = StrParam(s:"\cj\cd", s:RS_Unit_Label(slot, rs_hud_tab[slot][RS_HS_SEL]), s:"\cj selected. Open FORM and click an empty cell.");
+	}
+	else if (rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_ARMY)
+		text = "\cjClick a unit to select it: buy its upgrades at right, then place it on the FORM tab.";
+	RS_Hud_Text(id++, RS_LEFT_X, RS_STATUS_Y, text);
+	id = RS_SelfPlay_DrawMenu(slot, id);              // dev self-play row (rs_selfplay.acs)
+
+	while (id < RS_ID_TEXT + RS_ID_TEXT_N) RS_Hud_Blank(id++);
+	RS_Hud_DrawIcons(slot);
+	RS_Hud_DrawCursor(slot);
+}
+
+// ---------------------------------------------------------------- Unit info under the crosshair
+
+#define RS_ID_LOOK       4930            // .. RS_ID_LOOK + RS_LOOK_LINES - 1 (after the status bar, before spectate.acs at 4950)
+#define RS_LOOK_LINES    20              // name, HP icon and number, 4 research icons and levels, RS_LOOK_UP_MAX icons, 3 lines
+#define RS_LOOK_TICS     4
+#define RS_LOOK_RANGE    8192.0
+#define RS_LOOK_Y        320             // the name (big font); the icon row and three small lines under it
+#define RS_LOOK_ROW_Y    336             // the icon row: top of its 12x12 icons
+#define RS_LOOK_TEXT_DY  3               // its numbers sit this far under the icons' top (7-pixel digits, centred)
+#define RS_LOOK_LINE_Y   352             // the first small line under the row; RS_LOOK_LINE_H apart
+#define RS_LOOK_LINE_H   10
+#define RS_LOOK_ICON     12              // RSHPICON, RSUS<kind>, RSUU<n>, RSAB<n>: 12x12 virtual at RS_ICON_RES
+#define RS_LOOK_GAP      8               // between the row's groups (HP | research | upgrades)
+#define RS_LOOK_LV_W     18              // a research icon's "+N" (1 + 5 + 8 pixels) and the space after it
+#define RS_LOOK_UP_W     14              // one unit upgrade or ability icon and the space after it
+#define RS_LOOK_UP_MAX   6               // unit upgrade and ability icons shown at most (the most any unit holds is 4)
+#define RS_LOOK_DIGIT_W  8
+#define RS_LOOK_ONE_W    5
+int rs_look_tid[RS_MAX_PLAYERS];         // what each player's info shows, 0 = nothing (cleared once)
+
+// The unit or building TID under the activator's crosshair, 0 for none.
+function int RS_Hud_LookPick (void)
+{
+	int tid = PickActor(0, GetActorAngle(0), GetActorPitch(0), RS_LOOK_RANGE, 0, MF_SHOOTABLE,
+		ML_BLOCKEVERYTHING | ML_BLOCKHITSCAN, PICKAF_RETURNTID);
+	if (RS_Tid_Slot(tid) != RS_NO_SLOT) return tid;
+	for (int team = 0; team < 2; team++)
+		if (tid == RS_Tid_Bas(team) || tid == RS_Tid_Cit(team)) return tid;
+	return 0;
+}
+
+// SMALLFONT width of the number n >= 0, in virtual pixels (8 per digit, "1" 5).
+function int RS_Hud_NumW (int n)
+{
+	int w = 0;
+	do
+	{
+		if (n % 10 == 1) w += RS_LOOK_ONE_W;
+		else w += RS_LOOK_DIGIT_W;
+		n /= 10;
+	} while (n > 0);
+	return w;
+}
+
+// Health "340/400" (the HP icon stands for the word): green above two thirds, yellow above one
+// third, then red.
+function str RS_Hud_LookHP (int tid)
+{
+	int hp = RS_Max(0, GetActorProperty(tid, APROP_Health)), full = RS_Max(1, GetActorProperty(tid, APROP_SpawnHealth));
+	str col = "\cd";
+	if (hp * 3 < full * 2) col = "\ck";
+	if (hp * 3 < full) col = "\cg";
+	return StrParam(s:col, d:hp, s:"\cu/", d:full);
+}
+
+// Width of the row's HP group: the icon, a space, then RS_Hud_LookHP's text.
+function int RS_Hud_LookHPW (int tid)
+{
+	return RS_LOOK_ICON + 2 + RS_Hud_NumW(RS_Max(0, GetActorProperty(tid, APROP_Health)))
+		+ RS_Hud_NumW(RS_Max(1, GetActorProperty(tid, APROP_SpawnHealth))) + 7;
+}
+
+function void RS_Hud_LookIcon (int id, str graphic, int x, int y)
+{
+	SetHudSize(RS_HUD_W * RS_ICON_RES, RS_HUD_H * RS_ICON_RES, 0);
+	RS_Hud_Font(graphic);
+	RS_Hud_Put(id, ((x * RS_ICON_RES) << 16) + 0.1, ((y * RS_ICON_RES) << 16) + 0.1, -1, StrParam(s:"A"));
+	RS_Hud_Font("SMALLFONT");
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+}
+
+// Small-font text on the row, its left edge at virtual x. Returns the next free id.
+function int RS_Hud_LookText (int id, int x, str text)
+{
+	RS_Hud_Put(id, (x << 16) + 0.1, ((RS_LOOK_ROW_Y + RS_LOOK_TEXT_DY) << 16) + 0.1, -1, StrParam(s:text));
+	return id + 1;
+}
+
+// The row's HP group from x: the HP icon (RSHPICON, a medikit) and the health. Returns the next free id.
+function int RS_Hud_LookHPAt (int tid, int id, int x)
+{
+	RS_Hud_LookIcon(id++, "RSHPICON", x, RS_LOOK_ROW_Y);
+	return RS_Hud_LookText(id, x + RS_LOOK_ICON + 2, RS_Hud_LookHP(tid));
+}
+
+// The level of an upgrade token family a unit holds (RS_Up_Item: RS_UpDmg<n>, RS_UpArm<n>, RS_UpCar<n>), 0 for none.
+function int RS_Hud_LookLevel (int tid, str family)
+{
+	for (int lv = RS_UP_MAX; lv > 0; lv--) if (CheckActorInventory(tid, StrParam(s:family, d:lv))) return lv;
+	return 0;
+}
+
+// Unit types (Direct Strike's attributes): the armour type (units.toml attr), then the
+// RS_UT_TYPES bits (units.toml [types]), then "flying".
+function str RS_Hud_LookTypes (int unit)
+{
+	str text = StrParam(s:RS_CLR_LIGHT, s:"Light");
+	int bits = rs_unit_tab[unit][RS_UT_TYPES];
+	if (rs_unit_tab[unit][RS_UT_ARMORED]) text = StrParam(s:RS_CLR_ARMORED, s:"Armored");
+	if (rs_unit_tab[unit][RS_UT_MASSIVE]) text = StrParam(s:text, s:"\cu, ", s:RS_CLR_MASSIVE, s:"Massive");
+	if (bits & RS_TYPE_BIOLOGICAL) text = StrParam(s:text, s:"\cu, ", s:RS_CLR_BIOLOGICAL, s:"Biological");
+	if (bits & RS_TYPE_MECHANICAL) text = StrParam(s:text, s:"\cu, ", s:RS_CLR_MECHANICAL, s:"Mechanical");
+	if (bits & RS_TYPE_PSIONIC) text = StrParam(s:text, s:"\cu, ", s:RS_CLR_PSIONIC, s:"Psionic");
+	if (bits & RS_TYPE_HEROIC) text = StrParam(s:text, s:"\cu, ", s:RS_CLR_HEROIC, s:"Heroic");
+	if (bits & RS_TYPE_CLOAKED) text = StrParam(s:text, s:"\cu, ", s:RS_CLR_CLOAKED, s:"Cloaked");
+	if (bits & RS_TYPE_DETECTOR) text = StrParam(s:text, s:"\cu, ", s:RS_CLR_DETECTOR, s:"Detector");
+	if (rs_unit_tab[unit][RS_UT_CAT] == RS_CAT_AIR) text = StrParam(s:text, s:"\cu, ", s:RS_CLR_AIR, s:"Air");
+	else text = StrParam(s:text, s:"\cu, ", s:RS_CLR_GROUND, s:"Ground");
+	return text;
+}
+
+// One research level of the row from x: the kind's icon (RSUS<kind>, the Research page's RSUP
+// art at 12x12) and "+N" in its level colour (rs_lv_color). Returns the next free id.
+function int RS_Hud_LookLvAt (int id, int x, int kind, int lv)
+{
+	RS_Hud_LookIcon(id++, StrParam(s:"RSUS", d:kind), x, RS_LOOK_ROW_Y);
+	return RS_Hud_LookText(id, x + RS_LOOK_ICON + 1, StrParam(s:rs_lv_color[lv], s:"+", d:lv));
+}
+
+// The unit upgrades (RSUU<n>, teal frame) and abilities (RSAB<n>, purple) that unit holds, up to
+// RS_LOOK_UP_MAX: counted when draw_x < 0, else drawn from draw_x. Returns the count, or the next
+// free id when drawing.
+function int RS_Hud_LookUps (int tid, int id, int draw_x)
+{
+	int k, n = 0;
+	for (k = 0; k < RS_UNITUP_COUNT && n < RS_LOOK_UP_MAX; k++)
+	{
+		if (!CheckActorInventory(tid, rs_unitup_token[k])) continue;
+		if (draw_x >= 0) RS_Hud_LookIcon(id++, StrParam(s:"RSUU", d:k), draw_x + n * RS_LOOK_UP_W, RS_LOOK_ROW_Y);
+		n++;
+	}
+	for (k = 0; k < RS_ABILITY_COUNT && n < RS_LOOK_UP_MAX; k++)
+	{
+		if (!CheckActorInventory(tid, rs_ability_token[k])) continue;
+		if (draw_x >= 0) RS_Hud_LookIcon(id++, StrParam(s:"RSAB", d:k), draw_x + n * RS_LOOK_UP_W, RS_LOOK_ROW_Y);
+		n++;
+	}
+	if (draw_x >= 0) return id;
+	return n;
+}
+
+// The unit's lines, from RS_ID_LOOK. Returns the next free id.
+function int RS_Hud_LookUnit (int tid, int id)
+{
+	int unit = rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT];
+	int cat = rs_unit_tab[unit][RS_UT_CAT], ex = rs_unit_tab[unit][RS_UT_EXPLOSIVE], k, x, ups, lvs = 2;
+	str text = "";
+
+	RS_Hud_Font("BIGFONT");
+	RS_Hud_Put(id++, 320.0, (RS_LOOK_Y << 16) + 0.1, -1, StrParam(s:"\c[", s:rs_slot_color_name[RS_Tid_Slot(tid)], s:"]", s:RS_Unit_Label(RS_Tid_Slot(tid), unit)));
+	RS_Hud_Font("SMALLFONT");
+	k = RS_UP_GARMOR;
+	if (cat == RS_CAT_AIR) k = RS_UP_AARMOR;
+	if (cat == RS_UP_MELEE) lvs = 4;
+	ups = RS_Hud_LookUps(tid, 0, -1);
+	x = RS_Hud_LookHPW(tid) + RS_LOOK_GAP + lvs * (RS_LOOK_ICON + RS_LOOK_LV_W) - RS_LOOK_LV_W + 14;
+	if (ups) x += RS_LOOK_GAP + ups * RS_LOOK_UP_W - 2;
+	x = RS_HUD_W / 2 - x / 2;
+	id = RS_Hud_LookHPAt(tid, id, x);
+	x += RS_Hud_LookHPW(tid) + RS_LOOK_GAP;
+	id = RS_Hud_LookLvAt(id, x, cat, RS_Hud_LookLevel(tid, "RS_UpDmg"));
+	x += RS_LOOK_ICON + RS_LOOK_LV_W;
+	id = RS_Hud_LookLvAt(id, x, k, RS_Hud_LookLevel(tid, "RS_UpArm"));
+	if (cat == RS_UP_MELEE)
+	{
+		x += RS_LOOK_ICON + RS_LOOK_LV_W;
+		id = RS_Hud_LookLvAt(id, x, RS_UP_CARAPACE, RS_Hud_LookLevel(tid, "RS_UpCar"));
+		x += RS_LOOK_ICON + RS_LOOK_LV_W;
+		id = RS_Hud_LookLvAt(id, x, RS_UP_FRENZY, CheckActorInventory(tid, "RS_UpFrenzy") > 0);
+	}
+	if (ups) id = RS_Hud_LookUps(tid, id, x + RS_LOOK_ICON + 14 + RS_LOOK_GAP);
+
+	RS_Hud_Put(id++, 320.0, (RS_LOOK_LINE_Y << 16) + 0.1, -1, StrParam(s:"\cutype ", s:RS_Hud_LookTypes(unit)));
+
+	// Attack kind (its Weapons upgrade category), what it can hit, its damage type.
+	text = StrParam(s:"\cuattack ", s:RS_Cat_Text(cat));
+	if (rs_unit_tab[unit][RS_UT_HITS_AIR]) text = StrParam(s:text, s:"\cu, hits ", s:RS_CLR_GROUND, s:"ground \cu+ ", s:RS_CLR_AIR, s:"air");
+	else text = StrParam(s:text, s:"\cu, ", s:RS_CLR_GROUND, s:"ground only");
+	if (ex & 1) text = StrParam(s:text, s:"   \cudamage ", s:RS_CLR_EXPLOSIVE, s:"Explosive");
+	else text = StrParam(s:text, s:"   \cudamage \cjNormal");
+	if (ex & 2) text = StrParam(s:text, s:"\cu, blast ", s:RS_CLR_EXPLOSIVE, s:"Explosive");
+	RS_Hud_Put(id++, 320.0, ((RS_LOOK_LINE_Y + RS_LOOK_LINE_H) << 16) + 0.1, -1, StrParam(s:text));
+
+	RS_Hud_Put(id++, 320.0, ((RS_LOOK_LINE_Y + 2 * RS_LOOK_LINE_H) << 16) + 0.1, -1, StrParam(s:"\cudamage taken \cj", s:rs_unit_resist[unit]));
+	return id;
+}
+
+// Whether the info can still show tid: a live unit, or a standing building.
+function int RS_Hud_LookAlive (int tid)
+{
+	if (RS_Tid_Slot(tid) != RS_NO_SLOT) return (ClassifyActor(tid) & ACTOR_ALIVE) != 0;
+	return GetActorProperty(tid, APROP_Health) > 0;
+}
+
+function void RS_Hud_LookTick (int pn, int hidden)
+{
+	int tid = rs_look_tid[pn], id = RS_ID_LOOK, team, pick;
+	if (Timer() % RS_LOOK_TICS) return;
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	if (hidden)
+	{
+		if (tid <= 0) return;
+		rs_look_tid[pn] = -tid;
+		while (id < RS_ID_LOOK + RS_LOOK_LINES) RS_Hud_Blank(id++);
+		return;
+	}
+	if (tid < 0) tid = -tid;
+	pick = RS_Hud_LookPick();
+	if (pick) tid = pick;
+	if (tid && !RS_Hud_LookAlive(tid)) tid = 0;
+	if (!tid && !rs_look_tid[pn]) return;
+	rs_look_tid[pn] = tid;
+	if (RS_Tid_Slot(tid) != RS_NO_SLOT) id = RS_Hud_LookUnit(tid, id);
+	else if (tid)
+	{
+		// A Bastion or Citadel: the team's name and the building, then its health.
+		team = RS_TEAM_RED;
+		if (tid == RS_Tid_Bas(RS_TEAM_BLUE) || tid == RS_Tid_Cit(RS_TEAM_BLUE)) team = RS_TEAM_BLUE;
+		str col = "\cg", what = "CORE";
+		if (team == RS_TEAM_BLUE) col = "\cn";
+		if (tid == RS_Tid_Bas(team)) what = "Bastion";
+		RS_Hud_Font("BIGFONT");
+		RS_Hud_Put(id++, 320.0, (RS_LOOK_Y << 16) + 0.1, -1, StrParam(s:col, s:rs_team_name[team], s:" ", s:what));
+		RS_Hud_Font("SMALLFONT");
+		id = RS_Hud_LookHPAt(tid, id, RS_HUD_W / 2 - RS_Hud_LookHPW(tid) / 2);
+	}
+	while (id < RS_ID_LOOK + RS_LOOK_LINES) RS_Hud_Blank(id++);
+}
+
+// ---------------------------------------------------------------- Input
+
+// Open or close the menu for the activating player.
+function void RS_Hud_SetOpen (int slot, int is_open)
+{
+	rs_hud_tab[slot][RS_HS_OPEN] = is_open;
+	SetPlayerProperty(0, is_open, PROP_TOTALLYFROZEN);
+	if (is_open)
+	{
+		rs_hud_tab[slot][RS_HS_NOTE] = -1;
+		rs_hud_tab[slot][RS_HS_DRAGGING] = 0;
+		RS_Hud_HitTest(slot);
+		RS_Hud_Draw(slot);
+	}
+	else
+	{
+		rs_hud_tab[slot][RS_HS_DRAGGING] = 0;
+		RS_Hud_Clear();
+	}
+}
+
+// Show another page of an open menu (keys 1 2 3, RS_Input). A held unit is dropped back where it was.
+function void RS_Hud_SetPage (int slot, int page)
+{
+	rs_hud_tab[slot][RS_HS_PAGE] = page;
+	rs_hud_tab[slot][RS_HS_NOTE] = -1;
+	rs_hud_tab[slot][RS_HS_DRAGGING] = 0;
+	if (RS_Log_On()) Log(s:"RSLOG page slot=", d:slot, s:" page=", d:page);
+	RS_Hud_HitTest(slot);
+	RS_Hud_Draw(slot);
+}
+
+// Buy geyser g's next level for a slot: a click on its ARMY block, or key G (RS_Hud_GasKey). The
+// RS_BUY_* result goes to the status line (RS_Geyser_Upgrade pays, logs and starts the build).
+function void RS_Hud_BuyGeyser (int slot, int g)
+{
+	if (rs_geyser[slot][g] >= RS_GEYSER_MAX) rs_hud_tab[slot][RS_HS_NOTE] = RS_BUY_MAXED;
+	else rs_hud_tab[slot][RS_HS_NOTE] = RS_Geyser_Upgrade(slot, g);
+}
+
+// The geyser key G buys: the lower level of those free to build (geyser 1 on a tie; both cost
+// the same, RS_Geyser_Cost). None free: one still building (its click says it is busy), else
+// geyser 1 (both maxed: its click says so).
+function int RS_Hud_GasPick (int slot)
+{
+	int g, best = -1;
+	for (g = 0; g < RS_GEYSERS; g++)
+	{
+		if (rs_geyser[slot][g] >= RS_GEYSER_MAX || rs_gas_left[slot][g] > 0) continue;
+		if (best < 0 || rs_geyser[slot][g] < rs_geyser[slot][best]) best = g;
+	}
+	if (best >= 0) return best;
+	for (g = 0; g < RS_GEYSERS; g++) if (rs_geyser[slot][g] < RS_GEYSER_MAX) return g;
+	return 0;
+}
+
+function void RS_Hud_GasKey (int slot)
+{
+	int g = RS_Hud_GasPick(slot);
+	RS_Hud_BuyGeyser(slot, g);
+	if (RS_Log_On()) Log(s:"RSLOG gas-key slot=", d:slot, s:" g=", d:g, s:" result=", d:rs_hud_tab[slot][RS_HS_NOTE],
+		s:" gold=", d:rs_gold[slot], s:" levels=", d:RS_Geyser_Levels(slot));
+	RS_Hud_Draw(slot);
+}
+
+// Left button pressed. A placed unit is picked up (the release drops it). An empty
+// cell with a unit selected buys it. SELL refunds the clicked unit.
+function void RS_Hud_Press (int slot)
+{
+	int kind = rs_hud_tab[slot][RS_HS_HOVER_KIND], arg = rs_hud_tab[slot][RS_HS_HOVER_ARG], anchor;
+	rs_hud_tab[slot][RS_HS_NOTE] = -1;
+	if (RS_SelfPlay_Press(slot, kind)) return;        // dev self-play row (rs_selfplay.acs)
+
+	if (rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_FORM && kind == RS_HIT_CELL)
+	{
+		anchor = RS_Grid_Anchor(slot, arg);
+		if (anchor >= 0)
+		{
+			rs_hud_tab[slot][RS_HS_DRAGGING] = 1;
+			rs_hud_tab[slot][RS_HS_DRAG] = anchor;
+			rs_hud_tab[slot][RS_HS_DRAGX] = rs_hud_tab[slot][RS_HS_CX];
+			rs_hud_tab[slot][RS_HS_DRAGY] = rs_hud_tab[slot][RS_HS_CY];
+			return;
+		}
+		if (rs_hud_tab[slot][RS_HS_SEL] >= 0) rs_hud_tab[slot][RS_HS_NOTE] = RS_Buy(slot, rs_hud_tab[slot][RS_HS_SEL], arg);
+		return;
+	}
+	if (kind == RS_HIT_SELL)
+	{
+		if (rs_hud_tab[slot][RS_HS_PICK] >= 0 && RS_Sell(slot, rs_hud_tab[slot][RS_HS_PICK]))
+		{
+			rs_hud_tab[slot][RS_HS_NOTE] = RS_NOTE_SOLD;
+			rs_hud_tab[slot][RS_HS_PICK] = -1;
+		}
+		return;
+	}
+	if (kind == RS_HIT_MORPH)
+	{
+		// The picked unit's cell keeps its anchor, so it stays picked (its new MORPH menu shows).
+		rs_hud_tab[slot][RS_HS_NOTE] = RS_Morph(slot, rs_hud_tab[slot][RS_HS_PICK], arg);
+		if (rs_hud_tab[slot][RS_HS_NOTE] == RS_BUY_OK) rs_hud_tab[slot][RS_HS_NOTE] = RS_NOTE_MORPHED;
+		return;
+	}
+	if (kind == RS_HIT_UNIT)
+	{
+		rs_hud_tab[slot][RS_HS_SEL] = RS_Hud_UnitAt(slot, arg);
+		rs_hud_tab[slot][RS_HS_PICK] = -1;
+	}
+	else if (kind == RS_HIT_GEYSER) RS_Hud_BuyGeyser(slot, arg);
+	else if (kind == RS_HIT_TIER) rs_hud_tab[slot][RS_HS_NOTE] = RS_Tier_Buy(slot);
+	else if (kind == RS_HIT_UPGRADE) rs_hud_tab[slot][RS_HS_NOTE] = RS_Up_Buy(slot, arg);
+	else if (kind == RS_HIT_UNITUP) rs_hud_tab[slot][RS_HS_NOTE] = RS_UnitUp_Buy(slot, arg);
+	else if (kind == RS_HIT_RESEARCH)
+	{
+		if (RS_Ability_Unit(slot, arg) >= 0) rs_hud_tab[slot][RS_HS_NOTE] = RS_Research_Buy(slot, arg);
+	}
+	else if (kind == RS_HIT_PAGE) rs_hud_tab[slot][RS_HS_PAGE] = arg;
+	else if (kind == RS_HIT_CMD)
+	{
+		if (RS_Hud_FormationEmpty(slot))
+		{
+			rs_slot_cmd[slot] = RS_Cmd_NextAllowed((rs_slot_cmd[slot] + 1) % RS_CMD_COUNT);   // skips games that are off
+			rs_hud_tab[slot][RS_HS_SEL] = -1;
+		}
+	}
+	else if (kind == RS_HIT_INVERT) rs_hud_tab[slot][RS_HS_INVERT] = !rs_hud_tab[slot][RS_HS_INVERT];
+	else if (kind == RS_HIT_CLOSE) RS_Hud_SetOpen(slot, 0);
+}
+
+// Left button released while a unit is held. Drop it on a cell, or on SELL.
+function void RS_Hud_Drop (int slot)
+{
+	int from = rs_hud_tab[slot][RS_HS_DRAG];
+	int kind = rs_hud_tab[slot][RS_HS_HOVER_KIND], arg = rs_hud_tab[slot][RS_HS_HOVER_ARG];
+	int dx = rs_hud_tab[slot][RS_HS_CX] - rs_hud_tab[slot][RS_HS_DRAGX];
+	int dy = rs_hud_tab[slot][RS_HS_CY] - rs_hud_tab[slot][RS_HS_DRAGY];
+	rs_hud_tab[slot][RS_HS_DRAGGING] = 0;
+	rs_hud_tab[slot][RS_HS_NOTE] = -1;
+	if (dx < 0) dx = -dx;
+	if (dy < 0) dy = -dy;
+	// A click lands on the same cell. Select it so the SELL button has a target.
+	if (dx < RS_DRAG_SLOP && dy < RS_DRAG_SLOP)
+	{
+		rs_hud_tab[slot][RS_HS_PICK] = from;
+		return;
+	}
+	if (kind == RS_HIT_SELL)
+	{
+		if (RS_Sell(slot, from))
+		{
+			rs_hud_tab[slot][RS_HS_NOTE] = RS_NOTE_SOLD;
+			rs_hud_tab[slot][RS_HS_PICK] = -1;
+		}
+		else rs_hud_tab[slot][RS_HS_PICK] = from;
+		return;
+	}
+	if (kind == RS_HIT_CELL && rs_hud_tab[slot][RS_HS_PAGE] == RS_PAGE_FORM && RS_Grid_Move(slot, from, arg))
+	{
+		rs_hud_tab[slot][RS_HS_NOTE] = RS_NOTE_MOVED;
+		rs_hud_tab[slot][RS_HS_PICK] = RS_Grid_Anchor(slot, arg);
+		return;
+	}
+	rs_hud_tab[slot][RS_HS_PICK] = from;
+}
+
+// One tic of mouse handling for the activating player. Returns 1 if the menu needs a full redraw.
+function int RS_Hud_Tick (int slot)
+{
+	int dx = -GetPlayerInput(-1, INPUT_YAW) / RS_MOUSE_DIV;
+	int dy = -GetPlayerInput(-1, INPUT_PITCH) / RS_MOUSE_DIV;
+	int buttons = GetPlayerInput(-1, INPUT_BUTTONS);
+	int old = GetPlayerInput(-1, INPUT_OLDBUTTONS);
+	int kind = rs_hud_tab[slot][RS_HS_HOVER_KIND], arg = rs_hud_tab[slot][RS_HS_HOVER_ARG];
+	if (rs_hud_tab[slot][RS_HS_INVERT]) dy = -dy;
+
+	if (dx || dy)
+	{
+		rs_hud_tab[slot][RS_HS_CX] = RS_Max(0, RS_Min(RS_HUD_W - 8, rs_hud_tab[slot][RS_HS_CX] + dx));
+		rs_hud_tab[slot][RS_HS_CY] = RS_Max(0, RS_Min(RS_HUD_H - 8, rs_hud_tab[slot][RS_HS_CY] + dy));
+		RS_Hud_HitTest(slot);
+		RS_Hud_DrawCursor(slot);
+	}
+	if ((buttons & BT_ATTACK) && !(old & BT_ATTACK)) { RS_Hud_Press(slot); return rs_hud_tab[slot][RS_HS_OPEN]; }
+	if (!(buttons & BT_ATTACK) && (old & BT_ATTACK) && rs_hud_tab[slot][RS_HS_DRAGGING]) { RS_Hud_Drop(slot); return rs_hud_tab[slot][RS_HS_OPEN]; }
+	if (kind != rs_hud_tab[slot][RS_HS_HOVER_KIND]) return 1;
+	if (arg != rs_hud_tab[slot][RS_HS_HOVER_ARG]) return 1;
+	return 0;
+}
+
+script "RS_Input" (int cmd, int a, int b) NET
+{
+	int pn = PlayerNumber(), slot = rs_player_slot[pn], menu;
+	if (rs_spectator[pn]) { if (cmd == RS_IN_TOGGLE) RS_Spec_Jump(pn); terminate; }
+	if (RS_DEBUG && RS_Log_On()) Log(s:"RSLOG dbg-input player=", d:PlayerNumber(), s:" cmd=", d:cmd, s:" slot=", d:slot);
+	if (slot == RS_NO_SLOT) terminate;
+	// Before START only the host acts (on MATCH SETUP): the host may still change this seat's
+	// commander, so nobody buys yet.
+	if (RS_Setup_Pending() && !(rs_setup_open && pn == rs_setup_host))
+	{
+		if (cmd == RS_IN_TOGGLE) RS_Setup_Wait(pn);
+		if (RS_Log_On()) Log(s:"RSLOG input-before-start player=", d:pn, s:" cmd=", d:cmd);
+		terminate;
+	}
+	if (cmd == RS_IN_TEST)
+	{
+		if (!GetCVar("rs_test_net")) terminate;
+		RS_Hud_Hit(slot, a, b);
+		if (a == RS_TEST_OPEN) { if (!rs_hud_tab[slot][RS_HS_OPEN] && !rs_setup_open) RS_Hud_SetOpen(slot, 1); }
+		else if (rs_setup_open && pn == rs_setup_host) RS_Setup_Press(pn);
+		else
+		{
+			RS_Hud_Press(slot);
+			if (rs_hud_tab[slot][RS_HS_DRAGGING]) RS_Hud_Drop(slot);   // a click, not a drag
+			if (rs_hud_tab[slot][RS_HS_OPEN]) RS_Hud_Draw(slot);
+		}
+		if (RS_Log_On()) Log(s:"RSLOG net-press player=", d:pn, s:" slot=", d:slot, s:" kind=", d:a, s:" arg=", d:b,
+			s:" note=", d:rs_hud_tab[slot][RS_HS_NOTE], s:" gold=", d:rs_gold[slot], s:" setup=", d:rs_setup_open);
+		terminate;
+	}
+	if (rs_setup_open && PlayerNumber() == rs_setup_host) terminate;   // setup closes with START only
+	if (cmd == RS_IN_TOGGLE)
+	{
+		RS_SelfPlay_Yield(PlayerNumber());           // dev self-play: the other seat's menu (M) gives way
+		RS_Hud_SetOpen(slot, !rs_hud_tab[slot][RS_HS_OPEN]);
+	}
+	else if (cmd >= RS_IN_PAGE + RS_PAGE_ARMY && cmd <= RS_IN_PAGE + RS_PAGE_RESEARCH)
+	{
+		menu = RS_SelfPlay_Menu(pn, slot);           // dev self-play: the other seat's menu while M has it open
+		if (rs_hud_tab[menu][RS_HS_OPEN]) RS_Hud_SetPage(menu, cmd - RS_IN_PAGE);
+	}
+	else if (cmd == RS_IN_GAS)
+	{
+		menu = RS_SelfPlay_Menu(pn, slot);           // dev self-play: the seat whose menu is open buys
+		if (rs_hud_tab[menu][RS_HS_OPEN] && rs_hud_tab[menu][RS_HS_PAGE] == RS_PAGE_ARMY) RS_Hud_GasKey(menu);
+	}
+}
+
+function void RS_Hud_Init (void)
+{
+	for (int slot = 0; slot < RS_SLOTS; slot++)
+	{
+		RS_Hud_ResetSlot(slot);
+		rs_hud_tab[slot][RS_HS_CX] = RS_HUD_W / 2;
+		rs_hud_tab[slot][RS_HS_CY] = RS_HUD_H / 2;
+		rs_hud_tab[slot][RS_HS_INVERT] = 0;
+	}
+}
+
+// A seat changes hands (a player takes it from the AI, or leaves it): the menu is closed and
+// nothing is selected, picked or held. The cursor and mouse invert stay with the seat.
+function void RS_Hud_ResetSlot (int slot)
+{
+	rs_hud_tab[slot][RS_HS_OPEN] = 0;
+	rs_hud_tab[slot][RS_HS_PAGE] = RS_PAGE_ARMY;
+	rs_hud_tab[slot][RS_HS_SEL] = -1;
+	rs_hud_tab[slot][RS_HS_NOTE] = -1;
+	rs_hud_tab[slot][RS_HS_DRAGGING] = 0;
+	rs_hud_tab[slot][RS_HS_DRAG] = 0;
+	rs_hud_tab[slot][RS_HS_DRAGX] = 0;
+	rs_hud_tab[slot][RS_HS_DRAGY] = 0;
+	rs_hud_tab[slot][RS_HS_PICK] = -1;
+}

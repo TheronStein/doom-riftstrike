@@ -1,0 +1,136 @@
+// Replicate health changes and draw the corresponding bars locally on each client.
+
+#define RS_BAR_UNITS   6000          // RS_SLOTS * RS_TID_SLOT_SPAN
+#define RS_BAR_N       6004          // + Red Citadel, Red Bastion, Blue Citadel, Blue Bastion
+#define RS_BAR_LVL     15            // rs_bar / rs_bar_fx: the level, 1-10 (0 = nothing yet)
+#define RS_BAR_SHOWN   16            // rs_bar: clients were told (the unit has a bar)
+#define RS_BAR_UP      16            // rs_bar_fx: this client's bar for the entry is up
+#define RS_BAR_Z_SHIFT 8             // rs_bar: the bar height above the unit's feet, bits 8-15
+#define RS_BAR_Z_MASK  0xFF
+#define RS_BAR_HP_SHIFT 16           // rs_bar: the full health RS_Bar was given, bits 16-31
+#define RS_BAR_HP_MASK 0xFFFF
+#define RS_BAR_POLL    1
+#define RS_BAR_Z_PAD   12            // RS_Bar_Event before any check pass: bar this far over the head
+
+// Server: per entry (hp_max << RS_BAR_HP_SHIFT) | (z << RS_BAR_Z_SHIFT) | RS_BAR_SHOWN | level.
+// Client: RS_BAR_UP | level.
+int rs_bar[RS_BAR_N];
+int rs_bar_fx[RS_BAR_N];
+
+function int RS_Bar_Index (int tid)
+{
+	if (tid >= RS_TID_UNIT_BASE && tid < RS_TID_UNIT_BASE + RS_BAR_UNITS) return tid - RS_TID_UNIT_BASE;
+	for (int team = 0; team < 2; team++)
+	{
+		if (tid == RS_Tid_Cit(team)) return RS_BAR_UNITS + 2 * team;
+		if (tid == RS_Tid_Bas(team)) return RS_BAR_UNITS + 2 * team + 1;
+	}
+	return -1;
+}
+
+function int RS_Bar_Tid (int i)
+{
+	if (i < RS_BAR_UNITS) return RS_TID_UNIT_BASE + i;
+	if ((i - RS_BAR_UNITS) % 2) return RS_Tid_Bas((i - RS_BAR_UNITS) / 2);
+	return RS_Tid_Cit((i - RS_BAR_UNITS) / 2);
+}
+
+// A unit TID handed to a new unit: forget the old one's bar (server side).
+function void RS_Bar_Reset (int tid)
+{
+	int i = RS_Bar_Index(tid);
+	if (i >= 0) rs_bar[i] = 0;
+}
+
+// Server, activator: the unit or building (entry i, TID tid). hp_max its full health, z its bar's
+// height. Sends the level to the clients when it changed, or on the first damage.
+function void RS_Bar_Update (int i, int tid, int hp_max, int z)
+{
+	int hp = GetActorProperty(0, APROP_Health);
+	if (hp <= 0) return;
+	hp_max = RS_Max(1, RS_Min(RS_BAR_HP_MASK, hp_max));
+	int lvl = RS_Max(1, RS_Min(10, hp * 10 / hp_max));
+	int st = rs_bar[i];
+	int shown = st & RS_BAR_SHOWN;
+	if (hp < hp_max) shown = RS_BAR_SHOWN;
+	if (st && (st & RS_BAR_LVL) == lvl && (st & RS_BAR_SHOWN) == shown) return;
+	rs_bar[i] = (hp_max << RS_BAR_HP_SHIFT) | (z << RS_BAR_Z_SHIFT) | shown | lvl;
+	if (shown) ACS_NamedExecuteAlways("RS_Bar_Fx", 0, tid, lvl, z);
+}
+
+// Server, activator: the unit or building. hp_max its full health, z its bar's height.
+script "RS_Bar" (int hp_max, int z)
+{
+	int tid = ActivatorTID(), i = RS_Bar_Index(tid);
+	if (i >= 0) RS_Bar_Update(i, tid, hp_max, z);
+}
+
+// Server (offline: the game): every hit on a +USEDAMAGEEVENTSCRIPT actor (units, buildings). The
+// activator is the actor hit. Full health and height come from its last RS_Bar call; before its
+// first one, from its spawn health and height.
+script "RS_Bar_Event" (int type, int arg1, int arg2) EVENT
+{
+	if (type != GAMEEVENT_ACTOR_DAMAGED) terminate;
+	int tid = ActivatorTID(), i = RS_Bar_Index(tid);
+	if (i < 0) terminate;
+	Delay(1);   // the event runs before the damage is taken
+	int st = rs_bar[i], hp_max, z;
+	if (st)
+	{
+		hp_max = (st >> RS_BAR_HP_SHIFT) & RS_BAR_HP_MASK;
+		z = (st >> RS_BAR_Z_SHIFT) & RS_BAR_Z_MASK;
+	}
+	else
+	{
+		hp_max = GetActorProperty(0, APROP_SpawnHealth);
+		z = RS_Min(RS_BAR_Z_MASK, (GetActorProperty(0, APROP_Height) >> 16) + RS_BAR_Z_PAD);
+	}
+	RS_Bar_Update(i, tid, hp_max, z);
+}
+
+// Server: a player joined mid-match (activator: that player); send their client every bar up now.
+function void RS_Bar_Resend (int pn)
+{
+	int i, tid;
+	for (i = 0; i < RS_BAR_N; i++)
+	{
+		if (!(rs_bar[i] & RS_BAR_SHOWN)) continue;
+		tid = RS_Bar_Tid(i);
+		if (ClassifyActor(tid) & ACTOR_ALIVE)
+			NamedExecuteClientScript("RS_Bar_Fx", pn, tid, rs_bar[i] & RS_BAR_LVL, (rs_bar[i] >> RS_BAR_Z_SHIFT) & RS_BAR_Z_MASK);
+	}
+}
+
+// Client (offline: the game). tid's health level is lvl; its bar stands z above its feet.
+// The bar is spawned without a TID kept (a client-side actor: the server may hand that TID to one
+// of its own actors later), so the script holds it as its activator. A TID reused by a new unit
+// within RS_BAR_POLL tics of the old one's death misses its bar until its level next changes.
+script "RS_Bar_Fx" (int tid, int lvl, int z) CLIENTSIDE
+{
+	int i = RS_Bar_Index(tid), shown = 0, slot, bar;
+	if (i < 0) terminate;
+	rs_bar_fx[i] = (rs_bar_fx[i] & RS_BAR_UP) | lvl;
+	if (rs_bar_fx[i] & RS_BAR_UP) terminate;             // its bar's loop below takes the new level
+	if (!(ClassifyActor(tid) & ACTOR_ALIVE)) terminate;
+	bar = UniqueTID();
+	if (!SpawnForced("RS_HPBar", GetActorX(tid), GetActorY(tid), GetActorZ(tid) + z * 1.0, bar, 0)) terminate;
+	SetActivator(bar);
+	Thing_ChangeTID(0, 0);
+	SetPointer(AAPTR_TARGET, tid);
+	SetUserVariable(0, "user_rs_z", z);
+	slot = RS_Owner_Slot(tid);
+	if (slot != RS_NO_SLOT) Thing_SetTranslation(0, RS_Tint_Trans(slot, RS_TINT_BAR));
+	rs_bar_fx[i] |= RS_BAR_UP;
+	// The bar removes itself when its unit dies or is gone; the activator is then no actor.
+	while (!(ClassifyActor(0) & ACTOR_WORLD))
+	{
+		lvl = rs_bar_fx[i] & RS_BAR_LVL;
+		if (lvl != shown)
+		{
+			shown = lvl;
+			SetActorState(0, StrParam(s:"L", d:lvl));
+		}
+		Delay(RS_BAR_POLL);
+	}
+	rs_bar_fx[i] = 0;
+}

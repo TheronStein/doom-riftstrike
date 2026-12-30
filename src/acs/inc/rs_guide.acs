@@ -1,0 +1,332 @@
+// Render the local commander guide from the generated unit and upgrade tables.
+
+#define RS_SCENE_GUIDE     60
+#define RS_GUIDE_TEST_TICS 105      // ... this long after the map starts: the scene's own Command menu is up by then
+#define RS_GUIDE_TEST_HIDE 100      // rs_test_sel from here up: commander (value - this), closed again RS_GUIDE_TEST_SHOWN later.
+                                    // Not a negative value: the engine's command line takes "-5" for a switch of its own
+#define RS_GUIDE_TEST_SHOWN 35      // tics
+
+#define RS_ID_GUIDE        4700
+#define RS_ID_GUIDE_N      100
+// Slots in the range (added to RS_ID_GUIDE). RS_GI_ROWS + RS_GUIDE_ROWS_MAX * RS_GI_ROW_IDS must
+// stay at or below RS_GI_BACK.
+#define RS_GI_FOOT         0        // two lines
+#define RS_GI_NAME         2
+#define RS_GI_LABEL        3
+#define RS_GI_GAME         4
+#define RS_GI_ROLE         5
+#define RS_GI_PASSIVE      6
+#define RS_GI_COLS         7        // three column headings
+#define RS_GI_ICON         10
+#define RS_GI_TIERS        11       // RS_GUIDE_TIERS_MAX tier headings
+#define RS_GI_ROWS         20       // RS_GUIDE_ROWS_MAX roster rows of RS_GI_ROW_IDS ids each
+#define RS_GI_ROW_IDS      5        // icon, name, cost, marks, kit
+#define RS_GI_BACK         99       // the background: the last id, behind everything else of the page
+#define RS_GUIDE_GONE      0.03     // hold of a cleared id: one tic
+
+// HudMessage position fractions: where the text sits on its x.
+#define RS_GUIDE_LEFT      0.1
+#define RS_GUIDE_RIGHT     0.2
+#define RS_GUIDE_MID       0.4
+
+#define RS_GUIDE_HEAD_H    86
+#define RS_GUIDE_ICON_X    16       // the commander's board icon, 80x64
+#define RS_GUIDE_ICON_Y    12
+#define RS_GUIDE_HEAD_X    106
+#define RS_GUIDE_HEAD_W    512      // role and passive wrap here
+#define RS_GUIDE_RIGHT_X   624
+#define RS_GUIDE_NAME_Y    13
+#define RS_GUIDE_GAME_Y    24
+#define RS_GUIDE_ROLE_Y    36
+#define RS_GUIDE_PASSIVE_Y 60       // two lines at most (GUIDE_PASSIVE_MAX)
+#define RS_GUIDE_COLS_Y    91
+#define RS_GUIDE_BODY_Y    103
+#define RS_GUIDE_BODY_END  365
+#define RS_GUIDE_ROW_H     16       // a row icon's height, and two lines of text
+#define RS_GUIDE_WRAP_GAP  5        // under a row whose kit takes two lines, when the page has the room (RS_Guide_Draw)
+#define RS_GUIDE_TIER_H    12
+#define RS_GUIDE_TEXT_DY   4        // one line of text, centred on its row's icon
+#define RS_GUIDE_TIER_LAST 5        // units.toml allows tiers 1-5
+#define RS_GUIDE_LEFT_X    18
+#define RS_GUIDE_INDENT    10       // a variant's or morph's row, under its base unit
+#define RS_GUIDE_COST_X    250      // right edge of the cost column
+#define RS_GUIDE_MARKS_X   258
+#define RS_GUIDE_KIT_X     392
+#define RS_GUIDE_KIT_W     230      // the kit column wraps here
+#define RS_GUIDE_W_THIN    4        // space I ! ' , . : ;
+#define RS_GUIDE_W_SLIM    6        // 1 + - [ ]
+#define RS_GUIDE_W_CHAR    8        // the rest
+#define RS_GUIDE_W_WIDE    9        // M W X %
+#define RS_GUIDE_FOOT_Y    371
+#define RS_GUIDE_LINE_H    10
+#define RS_GUIDE_ESC       28       // the colour escape character ("\c")
+#define RS_GUIDE_APOSTROPHE 39
+
+// One piece of text at virtual pixel (x, y). HudMessageBold: in a CLIENTSIDE script it draws on
+// this client's screen only, whoever the camera is on (a spectator watching through a player).
+function void RS_Guide_Text (int slot, int x, int y, int align, str text)
+{
+	HudMessageBold(s:text; HUDMSG_PLAIN, RS_ID_GUIDE + slot, CR_UNTRANSLATED, (x << 16) + align, (y << 16) + 0.1, 0);
+}
+
+// A graphic with its top left at virtual pixel (x, y), drawn at 1 / res of its size.
+function void RS_Guide_Graphic (int slot, str graphic, int res, int x, int y)
+{
+	SetHudSize(RS_HUD_W * res, RS_HUD_H * res, 0);
+	SetFont(graphic);
+	HudMessageBold(s:"A"; HUDMSG_PLAIN, RS_ID_GUIDE + slot, CR_UNTRANSLATED, ((x * res) << 16) + 0.1, ((y * res) << 16) + 0.1, 0);
+	SetFont("SMALLFONT");
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+}
+
+function void RS_Guide_Clear (void)
+{
+	for (int i = 0; i < RS_ID_GUIDE_N; i++)
+		HudMessageBold(s:""; HUDMSG_PLAIN, RS_ID_GUIDE + i, CR_UNTRANSLATED, 0, 0, RS_GUIDE_GONE);
+}
+
+// Width of text in SMALLFONT, in pixels and never too small: ACS cannot ask the font. Colour
+// escapes (\cX and \c[Name]) take no room.
+function int RS_Guide_Width (str text)
+{
+	int i, c, width = 0, len = StrLen(text);
+	for (i = 0; i < len; i++)
+	{
+		c = GetChar(text, i);
+		if (c == RS_GUIDE_ESC)
+		{
+			i++;
+			if (GetChar(text, i) == '[') while (i < len && GetChar(text, i) != ']') i++;
+			continue;
+		}
+		if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+		switch (c)
+		{
+		case ' ': case 'I': case '!': case RS_GUIDE_APOSTROPHE: case ',': case '.': case ':': case ';':
+			width += RS_GUIDE_W_THIN; break;
+		case '1': case '+': case '-': case '[': case ']':
+			width += RS_GUIDE_W_SLIM; break;
+		case 'M': case 'W': case 'X': case '%':
+			width += RS_GUIDE_W_WIDE; break;
+		default:
+			width += RS_GUIDE_W_CHAR;
+		}
+	}
+	return width;
+}
+
+// list with item added after sep; an empty list is just the item.
+function str RS_Guide_Join (str list, str sep, str item)
+{
+	if (!StrLen(list)) return item;
+	return StrParam(s:list, s:sep, s:item);
+}
+
+// 1 when the commander's ARMY page lists the unit: on its roster and bought as itself.
+function int RS_Guide_Has (int cmd, int u)
+{
+	if (rs_unit_tab[u][RS_UT_BASE] >= 0) return 0;
+	return (rs_unit_tab[u][RS_UT_AVAIL] & (1 << cmd)) != 0;
+}
+
+// A row's marks: what a player must know before buying. via >= 0: the unit upgrade that turns
+// the row above into this unit, whose tier is named when it is not its base unit's.
+function str RS_Guide_Marks (int u, int via)
+{
+	int bits = rs_unit_tab[u][RS_UT_TYPES], limit = rs_unit_tab[u][RS_UT_LIMIT], tier = rs_unit_tab[u][RS_UT_TIER];
+	str text = "";
+	if (via >= 0)
+		if (tier != rs_unit_tab[rs_unit_tab[u][RS_UT_BASE]][RS_UT_TIER]) text = StrParam(s:rs_lv_color[tier], s:"T", d:tier);
+	if (limit & RS_UL_UNIQUE) text = RS_Guide_Join(text, " ", "\cfUnique");
+	if (bits & RS_TYPE_HEROIC) text = RS_Guide_Join(text, " ", StrParam(s:RS_CLR_HEROIC, s:"Heroic"));
+	if (rs_unit_tab[u][RS_UT_CAT] == RS_CAT_AIR) text = RS_Guide_Join(text, " ", StrParam(s:RS_CLR_AIR, s:"Air"));
+	if (bits & RS_TYPE_CLOAKED) text = RS_Guide_Join(text, " ", StrParam(s:RS_CLR_CLOAKED, s:"Cloaked"));
+	if (bits & RS_TYPE_DETECTOR) text = RS_Guide_Join(text, " ", StrParam(s:RS_CLR_DETECTOR, s:"Detector"));
+	return text;
+}
+
+// A row's kit: how a variant is reached, then what the unit's ARMY panel sells (its ability's
+// research in orange, its unit upgrades in green) and the units it spawns. Variant and morph
+// upgrades are not listed: the unit they give has the next row. A variant's row leaves out what
+// its base unit's row already says.
+function str RS_Guide_Kit (int u, int via)
+{
+	int up, a = rs_unit_tab[u][RS_UT_ABILITY], base = rs_unit_tab[u][RS_UT_BASE];
+	str text = "", name;
+	if (via >= 0)
+	{
+		if (rs_unitup_tab[via][RS_UU_MORPH]) text = StrParam(s:"\cumorph \cf+", d:rs_unitup_tab[via][RS_UU_COST], s:"g");
+		else text = StrParam(s:"\cuvia \cd", s:rs_unitup_name[via], s:" \cf", d:rs_unitup_tab[via][RS_UU_COST], s:"g");
+		if (a == rs_unit_tab[base][RS_UT_ABILITY]) a = -1;
+	}
+	if (a >= 0)
+	{
+		name = rs_ability_name[a];
+		if (StrLen(rs_ability_upgrade[a])) name = rs_ability_upgrade[a];   // sold under another name (Shoulder Missiles)
+		text = RS_Guide_Join(text, "\cu, ", StrParam(s:"\ci", s:name, s:" \cf", d:rs_ability_cost[a], s:"g"));
+	}
+	for (up = 0; up < RS_UNITUP_COUNT; up++)
+	{
+		if (rs_unitup_tab[up][RS_UU_INTO] >= 0) continue;
+		if (!rs_unitup_covers[up * RS_UNIT_COUNT + u]) continue;
+		if (via >= 0)
+			if (rs_unitup_covers[up * RS_UNIT_COUNT + base]) continue;
+		text = RS_Guide_Join(text, "\cu, ", StrParam(s:"\cd", s:rs_unitup_name[up], s:" \cf", d:rs_unitup_tab[up][RS_UU_COST], s:"g"));
+	}
+	if (rs_unit_tab[u][RS_UT_BROOD] >= 0)
+		text = RS_Guide_Join(text, "\cu, ", StrParam(s:"\cuspawns \cc", s:rs_unit_name[rs_unit_tab[u][RS_UT_BROOD]]));
+	if (rs_unit_tab[u][RS_UT_RISE] >= 0)
+		text = RS_Guide_Join(text, "\cu, ", StrParam(s:"\cuon death \cc", s:rs_unit_name[rs_unit_tab[u][RS_UT_RISE]]));
+	return text;
+}
+
+// One roster row at y: icon, name, cost, marks, kit. The commander's own unit is gold, a
+// variant or morph is indented and grey. Returns the row's height: gap more when its kit takes
+// two lines, so that two such rows in a row do not read as one block of four lines.
+// draw 0: only measures.
+function int RS_Guide_Row (int cmd, int row, int y, int u, int via, int gap, int draw)
+{
+	int slot = RS_GI_ROWS + row * RS_GI_ROW_IDS, x = RS_GUIDE_LEFT_X, kit_y = y + RS_GUIDE_TEXT_DY, height = RS_GUIDE_ROW_H;
+	str col = "\cj", marks, kit = RS_Guide_Kit(u, via);
+	// A kit that wraps starts at the row's top and fills it with two lines; a short one sits
+	// centred like the rest of the row.
+	if (RS_Guide_Width(kit) > RS_GUIDE_KIT_W) { kit_y = y; height += gap; }
+	if (!draw) return height;
+	marks = RS_Guide_Marks(u, via);
+	if (via >= 0) { x += RS_GUIDE_INDENT; col = "\cc"; }
+	if (u == rs_cmd_icon[cmd]) col = "\cf";
+	RS_Guide_Graphic(slot, StrParam(s:"RSI", d:u), RS_ROW_ICON_RES, x, y);
+	RS_Guide_Text(slot + 1, x + RS_ROW_ICON_W, y + RS_GUIDE_TEXT_DY, RS_GUIDE_LEFT, StrParam(s:col, s:rs_unit_name[u]));
+	RS_Guide_Text(slot + 2, RS_GUIDE_COST_X, y + RS_GUIDE_TEXT_DY, RS_GUIDE_RIGHT, StrParam(s:"\cf", d:rs_unit_tab[u][RS_UT_COST], s:"g"));
+	if (StrLen(marks)) RS_Guide_Text(slot + 3, RS_GUIDE_MARKS_X, y + RS_GUIDE_TEXT_DY, RS_GUIDE_LEFT, marks);
+	if (!StrLen(kit)) return height;
+	SetHudWrapWidth(RS_GUIDE_KIT_W);
+	RS_Guide_Text(slot + 4, RS_GUIDE_KIT_X, kit_y, RS_GUIDE_LEFT, kit);
+	SetHudWrapWidth(0);
+	return height;
+}
+
+// The roster by tier, in the ARMY page's order. Under each unit come the units its variant and
+// morph upgrades turn it into, found through the upgrade and not the roster mask, as the game
+// does: Lord Snotfolus sells Quad Arms although the Quadrumpus is on the Flembrane's roster.
+// Returns the y the roster ends at; draw 0 only measures (RS_Guide_Draw: does it fit with gaps?).
+function int RS_Guide_Roster (int cmd, int gap, int draw)
+{
+	int tier, u, up, shown, row = 0, heads = 0, y = RS_GUIDE_BODY_Y;
+	str text;
+	for (tier = 1; tier <= RS_GUIDE_TIER_LAST; tier++)
+	{
+		shown = 0;
+		for (u = 0; u < RS_UNIT_COUNT; u++)
+		{
+			if (!RS_Guide_Has(cmd, u) || rs_unit_tab[u][RS_UT_TIER] != tier) continue;
+			if (!shown && heads < RS_GUIDE_TIERS_MAX)
+			{
+				text = StrParam(s:rs_lv_color[tier], s:"TIER ", d:tier);
+				if (tier > 1 && tier <= RS_TIER_MAX) text = StrParam(s:text, s:"  \cuunlocks for \cf", d:rs_tier_cost[tier], s:"g");
+				if (draw) RS_Guide_Text(RS_GI_TIERS + heads, RS_GUIDE_LEFT_X, y + 2, RS_GUIDE_LEFT, text);
+				heads++;
+				y += RS_GUIDE_TIER_H;
+			}
+			shown = 1;
+			if (row >= RS_GUIDE_ROWS_MAX) continue;
+			y += RS_Guide_Row(cmd, row++, y, u, -1, gap, draw);
+			for (up = 0; up < RS_UNITUP_COUNT; up++)
+			{
+				if (rs_unitup_tab[up][RS_UU_UNIT] != u || rs_unitup_tab[up][RS_UU_INTO] < 0 || row >= RS_GUIDE_ROWS_MAX) continue;
+				y += RS_Guide_Row(cmd, row++, y, rs_unitup_tab[up][RS_UU_INTO], up, gap, draw);
+			}
+		}
+	}
+	return y;
+}
+
+// The background and the head band: the commander's icon, name, game, role and passive.
+function void RS_Guide_Head (int cmd)
+{
+	str passive = RS_Guide_Passive(cmd);
+	RS_Guide_Graphic(RS_GI_BACK, "RSGUIDE", 1, 0, 0);
+	RS_Guide_Graphic(RS_GI_ICON, StrParam(s:"RSI", d:rs_cmd_icon[cmd]), 1, RS_GUIDE_ICON_X, RS_GUIDE_ICON_Y);
+	SetFont("BIGFONT");
+	RS_Guide_Text(RS_GI_NAME, RS_GUIDE_HEAD_X, RS_GUIDE_NAME_Y, RS_GUIDE_LEFT, StrParam(s:"\cf", s:rs_cmd_name[cmd]));
+	SetFont("SMALLFONT");
+	RS_Guide_Text(RS_GI_LABEL, RS_GUIDE_RIGHT_X, RS_GUIDE_NAME_Y, RS_GUIDE_RIGHT, "\cuCOMMANDER GUIDE");
+	RS_Guide_Text(RS_GI_GAME, RS_GUIDE_RIGHT_X, RS_GUIDE_GAME_Y, RS_GUIDE_RIGHT, StrParam(s:"\cj", s:RS_Guide_Game(cmd)));
+	SetHudWrapWidth(RS_GUIDE_HEAD_W);
+	RS_Guide_Text(RS_GI_ROLE, RS_GUIDE_HEAD_X, RS_GUIDE_ROLE_Y, RS_GUIDE_LEFT, StrParam(s:"\cj", s:RS_Guide_Role(cmd)));
+	if (StrLen(passive)) RS_Guide_Text(RS_GI_PASSIVE, RS_GUIDE_HEAD_X, RS_GUIDE_PASSIVE_Y, RS_GUIDE_LEFT, StrParam(s:"\ck", s:passive));
+	SetHudWrapWidth(0);
+	RS_Guide_Text(RS_GI_COLS, RS_GUIDE_LEFT_X, RS_GUIDE_COLS_Y, RS_GUIDE_LEFT, "\cuUNIT");
+	RS_Guide_Text(RS_GI_COLS + 1, RS_GUIDE_COST_X, RS_GUIDE_COLS_Y, RS_GUIDE_RIGHT, "\cuCOST");
+	RS_Guide_Text(RS_GI_COLS + 2, RS_GUIDE_KIT_X, RS_GUIDE_COLS_Y, RS_GUIDE_LEFT, "\ciABILITIES \cu/ \cdUPGRADES");
+}
+
+// The key this client has bound to a console command, "" when it has none.
+function str RS_Guide_KeyOf (str command)
+{
+	str key = StrParam(k:command);
+	// A command no key is bound to prints as "??? (command)".
+	if (!StrCmp(StrLeft(key, 3), "???")) return "";
+	return key;
+}
+
+// The key that opens the commander list on this client: one of KEYCONF's three ways in.
+function str RS_Guide_Key (void)
+{
+	str key = RS_Guide_KeyOf("rs_guide");
+	if (!StrLen(key)) key = RS_Guide_KeyOf("menu_help");
+	if (!StrLen(key)) key = RS_Guide_KeyOf("HNS_ClassInfoOn");
+	return key;
+}
+
+// The foot: the key that brings the list back (as this client has it bound), and what the page
+// does not do.
+function void RS_Guide_Foot (void)
+{
+	str key = RS_Guide_Key(), line;
+	if (!StrLen(key)) line = "\cuNo key opens the Commander Guide: bind one under Options > Customize Controls > Rift Strike";
+	else line = StrParam(s:"\cu[\cf", s:key, s:"\cu] \cjcommander list\cu: pick another commander, or \cjClose the guide\cu (its first row)");
+	RS_Guide_Text(RS_GI_FOOT, RS_HUD_W / 2, RS_GUIDE_FOOT_Y, RS_GUIDE_MID, line);
+	RS_Guide_Text(RS_GI_FOOT + 1, RS_HUD_W / 2, RS_GUIDE_FOOT_Y + RS_GUIDE_LINE_H, RS_GUIDE_MID,
+		"\cuAn open Command menu or MATCH SETUP stays live under this page");
+}
+
+function void RS_Guide_Draw (int cmd)
+{
+	int gap = RS_GUIDE_WRAP_GAP;
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	SetFont("SMALLFONT");
+	RS_Guide_Clear();          // the page before this one may have had more rows
+	if (cmd < 0 || cmd >= RS_CMD_COUNT) return;
+	RS_Guide_Head(cmd);
+	// The longest rosters fill the page without the gaps; every other one gets them.
+	if (RS_Guide_Roster(cmd, RS_GUIDE_WRAP_GAP, 0) > RS_GUIDE_BODY_END) gap = 0;
+	RS_Guide_Roster(cmd, gap, 1);
+	RS_Guide_Foot();
+}
+
+// KEYCONF rs_guide_show <commander> (a row of the commander list): that commander's page.
+script "RS_Guide_Show" (int cmd) NET CLIENTSIDE
+{
+	RS_Guide_Draw(cmd);
+}
+
+// KEYCONF rs_guide (the key) and rs_guide_close (the list's "Close the guide" row): the page goes.
+script "RS_Guide_Hide" (void) NET CLIENTSIDE
+{
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	RS_Guide_Clear();
+}
+
+script "RS_Guide_Test" OPEN CLIENTSIDE
+{
+	int sel;
+	if (GetCVar("rs_test_hud") != RS_SCENE_GUIDE) terminate;
+	Delay(RS_GUIDE_TEST_TICS);
+	sel = GetCVar("rs_test_sel");
+	if (sel < RS_GUIDE_TEST_HIDE) { RS_Guide_Draw(sel); terminate; }
+	RS_Guide_Draw(sel - RS_GUIDE_TEST_HIDE);
+	Delay(RS_GUIDE_TEST_SHOWN);
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	RS_Guide_Clear();
+}

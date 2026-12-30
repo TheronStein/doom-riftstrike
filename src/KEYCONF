@@ -1,0 +1,49 @@
+// Commander input bindings for the Zandronum runtime.
+
+clearplayerclasses
+addplayerclass RS_Commander
+
+alias rs_menu "pukename RS_Input 0"
+// 1 2 3 show the ARMY, FORM and RESEARCH pages of an open Command menu (RS_Input 1-3; nothing
+// with it closed). defaultbind takes a key only while it is unbound: the engine's default
+// "slot 1/2/3" keeps it otherwise, and the player binds these under Options > Controls > Rift
+// Strike. Slot keys cannot do it: the open menu freezes the commander, and a frozen player
+// selects no weapon (and the commander carries none).
+alias rs_page_army "pukename RS_Input 1"
+alias rs_page_form "pukename RS_Input 2"
+alias rs_page_research "pukename RS_Input 3"
+// G buys a geyser level (gas) as a click on a geyser block does, only while the Command menu is
+// open on its ARMY page (RS_Input 4; nothing on FORM, RESEARCH or with it closed). defaultbind
+// takes G only while it is unbound, as for 1 2 3.
+alias rs_buy_gas "pukename RS_Input 4"
+// DEV ONLY self-play (rs_dev_selfplay, rs_selfplay.acs): M opens the other side's Command menu;
+// rs_clock pauses / resumes the clock and rs_sendwave sends the next wave (both are buttons in
+// the menus too). Every one is a no-op in the public game, and none is listed in the controls menu.
+alias rs_menu_other "pukename RS_SelfPlay_Input 0"
+alias rs_clock "pukename RS_SelfPlay_Input 1"
+alias rs_sendwave "pukename RS_SelfPlay_Input 2"
+
+// The options menu (src/MENUDEF RiftStrikeOptions; also Options > Rift Strike). No default key.
+alias rs_options "openmenu RiftStrikeOptions"
+
+addkeysection "Rift Strike" RiftStrikeKeys
+addmenukey "Command menu" rs_menu
+addmenukey "Menu: ARMY page" rs_page_army
+addmenukey "Menu: FORM page" rs_page_form
+addmenukey "Menu: RESEARCH page" rs_page_research
+addmenukey "Menu: buy gas (ARMY page)" rs_buy_gas
+addmenukey "Rift Strike options" rs_options
+
+defaultbind b rs_menu
+defaultbind 1 rs_page_army
+defaultbind 2 rs_page_form
+defaultbind 3 rs_page_research
+defaultbind g rs_buy_gas
+defaultbind m rs_menu_other
+
+alias rs_guide "pukename RS_Guide_Hide; wait 4; openmenu ReadThisMenu"
+alias rs_guide_show "closemenu; pukename RS_Guide_Show %1"
+alias rs_guide_close "closemenu; pukename RS_Guide_Hide"
+alias HNS_ClassInfoOn "rs_guide"
+addmenukey "Commander Guide" rs_guide
+defaultbind f1 rs_guide

@@ -1,0 +1,129 @@
+// Provide an overview and a jump to the action for players without a seat.
+
+#define RS_SPEC_ID         4950             // overview HUD lines 4950-4973 (RS_ID_STATUS 4900, RS_ID_LOOK 4930, RS_ID_CURSOR 5000)
+#define RS_SPEC_LINES      24               // header, 2 wave + 2 Final Battle, 2 team lines, 2 per seat (12), the bind
+#define RS_SPEC_BAR_Y      19               // the next-wave bar, under the header (as in the player HUD)
+#define RS_SPEC_LIST_Y     34               // the team and seat list, top right
+#define RS_SPEC_TEAM_GAP   6                // space between the red and blue groups
+#define RS_SPEC_SIDE_Y     -1000.0          // camera y: inside the lane's south wall (lane half-width 1280)
+#define RS_SPEC_HEIGHT     520.0            // camera height above the lane floor
+#define RS_SPEC_PITCH      0.09             // looking down ~32 degrees
+
+// State (rs_spectator, rs_set_spectate) lives in rs_core.acs: rs_hud.acs and rs_setup.acs read it.
+
+function int RS_Spec_Wanted (void)
+{
+	if (rs_set_spectate >= 0) return rs_set_spectate;
+	return GetCVar("rs_spectate") != 0;
+}
+
+// Living units of one owner slot.
+function int RS_Spec_Army (int slot)
+{
+	int n = 0;
+	for (int tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN; tid++)
+		if (ClassifyActor(tid) & ACTOR_ALIVE) n++;
+	return n;
+}
+
+// Turn the activator (player pn) into a spectator. Its seat, if any, must already be released.
+function void RS_Spec_Begin (int pn)
+{
+	rs_spectator[pn] = 1;
+	SetPlayerProperty(0, 0, PROP_TOTALLYFROZEN);
+	RS_Hud_Clear();
+	RS_Hud_StatusClear();
+	Print(s:"\cdSpectating\cj: fly with your move keys, \cfB\cj jumps to the fight");
+	if (RS_Log_On()) Log(s:"RSLOG spectate player=", d:pn);
+}
+
+// A waiting spectator (RS_SPEC_WAITING) just took a seat (activator: player pn): the overview goes,
+// the player's status bar and B menu take over.
+function void RS_Spec_End (int pn)
+{
+	rs_spectator[pn] = 0;
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	for (int id = RS_SPEC_ID; id < RS_SPEC_ID + RS_SPEC_LINES; id++) RS_Hud_Blank(id);
+	Print(s:"\cdRift Strike\cj: you command ", s:RS_Hud_SeatColor(rs_player_slot[pn]), s:"\cj now (its army and gold). \cfB\cj: Command menu");
+	if (RS_Log_On()) Log(s:"RSLOG seat-take player=", d:pn, s:" slot=", d:rs_player_slot[pn]);
+}
+
+// Upgrades a seat owns: research levels, unit upgrades and abilities.
+function int RS_Spec_Upgrades (int slot)
+{
+	int n = RS_Up_Total(slot), k;
+	for (k = 0; k < RS_UNITUP_COUNT; k++) n += rs_unitup[slot][k] != 0;
+	for (k = 0; k < RS_ABILITY_COUNT; k++) n += rs_research[slot][k] != 0;
+	return n;
+}
+
+function void RS_Spec_Draw (void)
+{
+	int id = RS_SPEC_ID, s, team, y = RS_SPEC_LIST_Y;
+	int wave_len = RS_Wave_Seconds() * 35;
+	if (rs_wave_now == 0) wave_len = RS_First_Wave_Seconds() * 35;
+	str color;
+	SetHudSize(RS_HUD_W, RS_HUD_H, 0);
+	RS_Hud_Put(id++, 320.0, (RS_BAR_Y << 16) + 0.1, -1, StrParam(s:"\cdSPECTATING"));
+	if (rs_final[RS_FB_ROUND])
+		RS_Hud_Put(id++, 320.0, ((RS_SPEC_BAR_Y + 1) << 16) + 0.1, -1, StrParam(s:"\cgFINAL BATTLE"));
+	else
+	{
+		// The seconds first: lower ids draw on top of the bar.
+		RS_Hud_Put(id++, 320.0, ((RS_SPEC_BAR_Y + 1) << 16) + 0.1, -1, StrParam(s:"\cj", d:rs_wave_eta / 35 + 1));
+		RS_Hud_Bar(id++, 320 - RS_BAR_W / 2, RS_SPEC_BAR_Y, "W", wave_len - rs_wave_eta, wave_len);
+	}
+	// The time limit (rs_final.acs): a bar filling up to the Final Battle, as in the player HUD.
+	if (rs_final[RS_FB_TOTAL] && !rs_final[RS_FB_ROUND])
+	{
+		RS_Hud_Bar(id++, RS_FINAL_BAR_X, RS_SPEC_BAR_Y, "F", rs_final[RS_FB_TOTAL] - rs_final[RS_FB_LEFT], rs_final[RS_FB_TOTAL]);
+		RS_Hud_Put(id++, ((RS_FINAL_BAR_X + RS_BAR_SMALL_W + 3) << 16) + 0.1, ((RS_SPEC_BAR_Y) << 16) + 0.1, -1, StrParam(s:"\cgfinal ", s:RS_Final_LeftText()));
+	}
+	for (team = 0; team < 2; team++)
+	{
+		color = "\cg";
+		if (team == RS_TEAM_BLUE) color = "\cn";
+		RS_Hud_Put(id++, (RS_STATUS_R_X << 16) + 0.2, (y << 16) + 0.1, -1, StrParam(s:color, s:rs_team_name[team], s:"   \cubastion \cj", d:RS_Max(0, GetActorProperty(RS_Tid_Bas(team), APROP_Health)),
+			s:"   \cucore \cj", d:RS_Max(0, GetActorProperty(RS_Tid_Cit(team), APROP_Health))));
+		y += RS_STATUS_LINE;
+		for (s = team * RS_SLOTS_PER_TEAM; s < (team + 1) * RS_SLOTS_PER_TEAM; s++)
+		{
+			if (!rs_slot_active[s]) continue;
+			RS_Hud_Put(id++, (RS_STATUS_R_X << 16) + 0.2, (y << 16) + 0.1, -1, StrParam(s:RS_Hud_SeatColor(s), s:" \cj", s:rs_cmd_name[rs_slot_cmd[s]],
+				s:"   \cf", d:rs_gold[s], s:"g \cd+", d:RS_Income_PerMin(s), s:"/min   \cngeysers ", d:rs_geyser[s][0], s:"+", d:rs_geyser[s][1],
+				s:"   ", s:rs_lv_color[rs_tier[s]], s:"T", d:rs_tier[s]));
+			y += RS_STATUS_LINE;
+			RS_Hud_Put(id++, (RS_STATUS_R_X << 16) + 0.2, (y << 16) + 0.1, -1, StrParam(s:"\coupgrades ", d:RS_Spec_Upgrades(s), s:"   \cparmy ", d:RS_Spec_Army(s)));
+			y += RS_STATUS_LINE;
+		}
+		y += RS_SPEC_TEAM_GAP;
+	}
+	RS_Hud_Put(id++, (RS_STATUS_R_X << 16) + 0.2, (RS_BINDS_Y << 16) + 0.1, -1, StrParam(s:"\cuB: \cjJump to the fight"));
+	while (id < RS_SPEC_ID + RS_SPEC_LINES) RS_Hud_Blank(id++);
+}
+
+// Move the activator's camera to a side view of the fight: halfway between the two teams'
+// most advanced units, from the lane's south side, looking north and down.
+function void RS_Spec_Jump (int pn)
+{
+	int tid, slot, team, x, red = -32767, blue = 32767, mid = 0;
+	for (slot = 0; slot < RS_SLOTS; slot++)
+	{
+		team = RS_Slot_Team(slot);
+		for (tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN; tid++)
+		{
+			if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+			x = GetActorX(tid) >> 16;
+			if (team == RS_TEAM_RED) red = RS_Max(red, x);
+			else blue = RS_Min(blue, x);
+		}
+	}
+	if (red > -32767 && blue < 32767) mid = (red + blue) / 2;
+	else if (red > -32767) mid = red;
+	else if (blue < 32767) mid = blue;
+	int me = RS_TID_COMMANDER + pn;
+	SetActorPosition(me, mid << 16, RS_SPEC_SIDE_Y, GetActorFloorZ(RS_Tid_Bas(RS_TEAM_RED)) + RS_SPEC_HEIGHT, 0);
+	SetActorAngle(me, 0.25);
+	SetActorPitch(me, RS_SPEC_PITCH);
+	SetActorVelocity(me, 0, 0, 0, 0, 0);
+}
