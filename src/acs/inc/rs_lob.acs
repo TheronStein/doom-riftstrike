@@ -1,0 +1,265 @@
+// Aim indirect fire using two position samples and estimated flight time.
+
+#define RS_LOB_NOSHOT     -32768
+#define RS_LOB_MARK       1         // flags: the wind-up call (pick, face and sample the target; no pitch)
+#define RS_LOB_SIEGE      2         // flags: a Siege Mortar cast (RSLOG kind 2)
+#define RS_LOB_PAIR       4         // flags: the attack throws two shells (Inquisitor)
+#define RS_LOB_AIM_Z      32        // aim this far up a target at most (its middle if shorter)
+#define RS_LOB_LOW        -0.125    // flattest pitch tried (-45 degrees, turns)
+#define RS_LOB_STEPS      16        // bisection steps (pitch to 0.0004 degrees)
+#define RS_LOB_SAMPLE_MAX 105       // a wind-up sample older than this (tics) is no walk speed
+
+function int RS_Lob_Rise (int p, int dx, int v, int g)
+{
+	int vx = FixedMul(v, cos(p));
+	if (vx <= 0) return 0x7FFFFFFF;
+	int s = FixedDiv(dx, vx);
+	return FixedMul(FixedMul(v, sin(p)) + g, s) - FixedMul(g, FixedMul(s, s)) / 2 - FixedMul(g, 0.375);
+}
+
+// The lower launch pitch (turns, fixed) that puts the shell dz above the launch point (fixed,
+// negative = below) dx away (fixed), or RS_LOB_NOSHOT when even the highest point it can reach
+// there is short of dz. Flight time: FixedDiv(dx, FixedMul(v, cos(pitch))).
+function int RS_Lob_Pitch (int dx, int dz, int v, int g)
+{
+	// The steepest useful pitch: beyond it the arc only gets lower at dx (tan p = v^2 / (g dx)).
+	int hi = VectorAngle(FixedMul(g, dx), FixedMul(v, v)), lo = RS_LOB_LOW, mid, i;
+	if (RS_Lob_Rise(hi, dx, v, g) < dz) return RS_LOB_NOSHOT;
+	if (RS_Lob_Rise(lo, dx, v, g) >= dz) return lo;
+	for (i = 0; i < RS_LOB_STEPS; i++)
+	{
+		mid = (lo + hi) / 2;
+		if (RS_Lob_Rise(mid, dx, v, g) < dz) lo = mid;
+		else hi = mid;
+	}
+	return hi;
+}
+
+// Can tid be lobbed at by a unit of team (map units within reach of (x, y))? A live, shootable
+// thing that is no unit of team and no flying unit.
+function int RS_Lob_Valid (int tid, int team, int x, int y, int reach)
+{
+	if (!tid || ThingCount(T_NONE, tid) == 0 || GetActorProperty(tid, APROP_Health) <= 0 || !CheckFlag(tid, "SHOOTABLE")) return false;
+	int slot = RS_Tid_Slot(tid);
+	if (slot != RS_NO_SLOT && (RS_Slot_Team(slot) == team
+		|| rs_unit_tab[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_CAT] == RS_CAT_AIR)) return false;
+	return (VectorLength(GetActorX(tid) - x, GetActorY(tid) - y) >> 16) <= reach;
+}
+
+// The nearest enemy ground unit of team within reach of (x, y) (map units), or 0. Every slot that
+// has spawned a unit is scanned (test scene 23 spawns into slots rs_slot_active leaves false),
+// over its whole TID span (TIDs are recycled).
+function int RS_Lob_Nearest (int team, int x, int y, int reach)
+{
+	int s, tid, best = 0, best_d = reach + 1, d;
+	for (s = 0; s < RS_SLOTS; s++)
+	{
+		if (RS_Slot_Team(s) == team || rs_slot_tid_next[s] == RS_TID_UNIT_BASE + s * RS_TID_SLOT_SPAN) continue;
+		for (tid = RS_TID_UNIT_BASE + s * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (s + 1) * RS_TID_SLOT_SPAN; tid++)
+		{
+			if (!RS_Lob_Valid(tid, team, x, y, reach)) continue;
+			d = VectorLength(GetActorX(tid) - x, GetActorY(tid) - y) >> 16;
+			if (d < best_d) { best_d = d; best = tid; }
+		}
+	}
+	return best;
+}
+
+// speed: the shell's Speed x 100; grav: its Gravity x 1000; height: the A_CustomMissile spawn
+// height; flags: RS_LOB_*. Activator: the shooter, which declares user_rs_pitch.
+script "RS_Lob_Aim" (int speed, int grav, int height, int flags)
+{
+	int me = ActivatorTID(), slot = RS_Tid_Slot(me);
+	SetUserVariable(me, "user_rs_pitch", RS_LOB_NOSHOT);
+	if (slot == RS_NO_SLOT) terminate;
+	int i = me - RS_TID_UNIT_BASE, team = RS_Slot_Team(slot), x = GetActorX(me), y = GetActorY(me), tgt = 0;
+	int v = FixedDiv(speed * 1.0, 100.0), g = FixedDiv(grav * 1.0, 1000.0);
+	int reach = FixedDiv(FixedMul(v, v), g) >> 16;   // farthest flat-ground lob (45 degrees)
+	if (SetActivatorToTarget(0)) tgt = ActivatorTID();
+	if (!RS_Lob_Valid(tgt, team, x, y, reach)) tgt = RS_Lob_Nearest(team, x, y, reach);
+	if (!tgt) terminate;
+	SetActivator(me);
+	SetPointer(AAPTR_TARGET, tgt);
+	int tx = GetActorX(tgt), ty = GetActorY(tgt);
+	if (flags & RS_LOB_MARK)
+	{
+		rs_tid_tab[i][RS_TD_LOBT] = tgt;
+		rs_tid_tab[i][RS_TD_LOBX] = tx;
+		rs_tid_tab[i][RS_TD_LOBY] = ty;
+		rs_tid_tab[i][RS_TD_LOBTIC] = Timer();
+		SetActorAngle(me, VectorAngle(tx - x, ty - y));
+		SetUserVariable(me, "user_rs_pitch", 0);   // a target is picked
+		terminate;
+	}
+	// The target's speed (map units per tic, fixed): its walk since the mark, else its velocity.
+	int dt = Timer() - rs_tid_tab[i][RS_TD_LOBTIC], wx = GetActorVelX(tgt), wy = GetActorVelY(tgt);
+	if (rs_tid_tab[i][RS_TD_LOBT] == tgt && dt > 0 && dt <= RS_LOB_SAMPLE_MAX)
+	{
+		wx = (tx - rs_tid_tab[i][RS_TD_LOBX]) / dt;
+		wy = (ty - rs_tid_tab[i][RS_TD_LOBY]) / dt;
+	}
+	int dz = GetActorZ(tgt) + RS_Min(GetActorProperty(tgt, APROP_Height) / 2, RS_LOB_AIM_Z * 1.0) - GetActorZ(me) - height * 1.0;
+	int px = tx, py = ty, pitch, k, s;
+	for (k = 0; k < 3; k++)
+	{
+		pitch = RS_Lob_Pitch(VectorLength(px - x, py - y), dz, v, g);
+		if (pitch == RS_LOB_NOSHOT) terminate;
+		if (k == 2) break;
+		s = FixedDiv(VectorLength(px - x, py - y), FixedMul(v, cos(pitch)));
+		px = tx + FixedMul(wx, s);
+		py = ty + FixedMul(wy, s);
+	}
+	SetActorAngle(me, VectorAngle(px - x, py - y));
+	SetUserVariable(me, "user_rs_pitch", (pitch * 36000) >> 16);   // turns -> hundredths of a degree
+	int kind = 1, n = 1;
+	if (flags & RS_LOB_SIEGE) kind = 2;
+	if (flags & RS_LOB_PAIR) n = 2;
+	RS_Lob_Fired(me, tgt, kind, n);
+}
+
+script "RS_Siege_Target" (int reach)
+{
+	int me = ActivatorTID(), slot = RS_Tid_Slot(me);
+	if (slot == RS_NO_SLOT) terminate;
+	int tgt = RS_Lob_Nearest(RS_Slot_Team(slot), GetActorX(me), GetActorY(me), reach);
+	if (tgt) SetPointer(AAPTR_TARGET, tgt);
+}
+
+script "RS_Siege_Log" (int what)
+{
+	if (!RS_Log_On()) terminate;
+	int me = ActivatorTID(), d = -1, t;
+	if (SetActivatorToTarget(0))
+	{
+		t = ActivatorTID();
+		if (t) d = VectorLength(GetActorX(t) - GetActorX(me), GetActorY(t) - GetActorY(me)) >> 16;
+		else
+		{
+			// An untagged target: measure from it as the activator.
+			d = VectorLength(GetActorX(0) - GetActorX(me), GetActorY(0) - GetActorY(me)) >> 16;
+		}
+	}
+	Log(s:"RSLOG siege-mode tic=", d:Timer(), s:" tid=", d:me, s:" what=", d:what, s:" d=", d:d);
+}
+
+function str RS_Lob_Name (int tid)
+{
+	if (RS_Tid_Slot(tid) == RS_NO_SLOT) return "-";
+	return rs_unit_name[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]];
+}
+
+// Shooter me threw count shells of a lob of kind kind (1 a unit's own lob, 2 Siege Mortar) at
+// tgt (0: none): remember the target, and log the shot.
+function void RS_Lob_Fired (int me, int tgt, int kind, int count)
+{
+	if (RS_Tid_Slot(me) != RS_NO_SLOT) rs_tid_tab[me - RS_TID_UNIT_BASE][RS_TD_LOBT] = tgt;
+	if (!RS_Log_On()) return;
+	int d = -1, tx = 0, ty = 0;
+	if (tgt && ThingCount(T_NONE, tgt) > 0)
+	{
+		tx = GetActorX(tgt); ty = GetActorY(tgt);
+		d = VectorLength(tx - GetActorX(me), ty - GetActorY(me)) >> 16;
+	}
+	Log(s:"RSLOG lob-fire tic=", d:Timer(), s:" tid=", d:me, s:" unit=", s:RS_Lob_Name(me), s:" kind=", d:kind,
+		s:" n=", d:count, s:" tgt=", d:tgt, s:" tunit=", s:RS_Lob_Name(tgt), s:" d=", d:d,
+		s:" x=", d:GetActorX(me) >> 16, s:" y=", d:GetActorY(me) >> 16, s:" tx=", d:tx >> 16, s:" ty=", d:ty >> 16);
+}
+
+// what 0: the activator (a unit) fires count shells of kind at its target. what 1: the
+// activator (a gravity projectile) bursts.
+script "RS_Lob_Log" (int what, int kind, int count)
+{
+	int me = ActivatorTID(), tgt = 0;
+	if (what == 0)
+	{
+		if (SetActivatorToTarget(0)) tgt = ActivatorTID();
+		RS_Lob_Fired(me, tgt, kind, RS_Max(1, count));
+		terminate;
+	}
+	if (!RS_Log_On()) terminate;
+	int x = GetActorX(0), y = GetActorY(0), z = GetActorZ(0) - GetActorFloorZ(0), t = UniqueTID(), shooter = 0;
+	Thing_ChangeTID(0, t);
+	if (SetActivator(t, AAPTR_TRACER)) tgt = ActivatorTID();   // +SEEKERMISSILE shells: what they were fired at
+	if (SetActivator(t, AAPTR_TARGET)) shooter = ActivatorTID();
+	Thing_ChangeTID(t, 0);
+	if (!tgt && RS_Tid_Slot(shooter) != RS_NO_SLOT) tgt = rs_tid_tab[shooter - RS_TID_UNIT_BASE][RS_TD_LOBT];
+	int miss = -1, tx = 0, ty = 0, tr = 0;
+	if (tgt && ThingCount(T_NONE, tgt) > 0)
+	{
+		tx = GetActorX(tgt); ty = GetActorY(tgt); tr = GetActorProperty(tgt, APROP_Radius) >> 16;
+		miss = VectorLength(tx - x, ty - y) >> 16;
+	}
+	Log(s:"RSLOG lob-burst tic=", d:Timer(), s:" shooter=", d:shooter, s:" tgt=", d:tgt, s:" miss=", d:miss, s:" tr=", d:tr,
+		s:" x=", d:x >> 16, s:" y=", d:y >> 16, s:" z=", d:z >> 16, s:" tx=", d:tx >> 16, s:" ty=", d:ty >> 16);
+}
+
+#define RS_LOB_TEST_X         -1200
+#define RS_LOB_TEST_SHOOTERS  3
+#define RS_LOB_TEST_TARGETS   5
+#define RS_LOB_TEST_SPREAD    128      // shooters' spacing (y)
+#define RS_LOB_TEST_GAP       96       // targets' spacing (y)
+#define RS_LOB_TEST_TURN      70
+#define RS_LOB_TEST_TICS      (35 * 35)
+
+// Test unit k's spot (k < RS_LOB_TEST_SHOOTERS: shooter k, else target k - RS_LOB_TEST_SHOOTERS):
+// RS_Lob_Spot(k, 0) its x, RS_Lob_Spot(k, 1) its y (fixed).
+function int RS_Lob_Spot (int k, int axis)
+{
+	if (k < RS_LOB_TEST_SHOOTERS)
+	{
+		if (!axis) return RS_LOB_TEST_X * 1.0;
+		return (2 * k - RS_LOB_TEST_SHOOTERS + 1) * RS_LOB_TEST_SPREAD / 2 * 1.0;
+	}
+	if (!axis) return (RS_LOB_TEST_X + GetCVar("rs_lob_range")) * 1.0;
+	return (2 * (k - RS_LOB_TEST_SHOOTERS) - RS_LOB_TEST_TARGETS + 1) * RS_LOB_TEST_GAP / 2 * 1.0;
+}
+
+function void RS_Lob_Scene (int da, int db)
+{
+	int i, u, range = GetCVar("rs_lob_range");
+	for (i = 0; i < RS_LOB_TEST_SHOOTERS + RS_LOB_TEST_TARGETS; i++)
+	{
+		u = rs_slot_tid_next[5];
+		if (i < RS_LOB_TEST_SHOOTERS) { u = rs_slot_tid_next[2]; RS_Unit_Spawn(2, da, i, RS_Goal(RS_TEAM_RED)); }
+		else RS_Unit_Spawn(5, db, i, RS_Goal(RS_TEAM_BLUE));
+		SetActorPosition(u, RS_Lob_Spot(i, 0), RS_Lob_Spot(i, 1), GetActorZ(u), 0);
+		SetActorProperty(u, APROP_Invulnerable, 1);
+	}
+	ACS_NamedExecuteAlways("RS_Lob_Test", 0);
+	if (RS_Log_On()) Log(s:"RSLOG test-scene 23 lob ", s:rs_unit_name[da], s:" at ", s:rs_unit_name[db], s:" range=", d:range,
+		s:" move=", d:GetCVar("rs_lob_move"));
+}
+
+// Keeps everyone on its spot (the strafing targets only on their x), strafes the targets
+// (rs_lob_move), and keeps each shooter on the nearest target (its own pick would wander off to
+// the Bastion's lasers or a target behind it).
+script "RS_Lob_Test" (void)
+{
+	int k, tid, t, best, best_d, d, move = GetCVar("rs_lob_move"), dir = 1, y;
+	int s0 = RS_TID_UNIT_BASE + 2 * RS_TID_SLOT_SPAN, t0 = RS_TID_UNIT_BASE + 5 * RS_TID_SLOT_SPAN;
+	for (k = 0; k < RS_LOB_TEST_TICS; k++)
+	{
+		if (k % RS_LOB_TEST_TURN == 0) dir = -dir;
+		for (t = s0; t < rs_slot_tid_next[2]; t++)
+			SetActorPosition(t, RS_Lob_Spot(t - s0, 0), RS_Lob_Spot(t - s0, 1), GetActorZ(t), 0);
+		for (t = t0; t < rs_slot_tid_next[5]; t++)
+		{
+			y = RS_Lob_Spot(RS_LOB_TEST_SHOOTERS + t - t0, 1);
+			if (move > 0) { y = GetActorY(t); SetActorVelocity(t, 0, dir * move * 1.0, 0, false, false); }
+			SetActorPosition(t, RS_Lob_Spot(RS_LOB_TEST_SHOOTERS + t - t0, 0), y, GetActorZ(t), 0);
+		}
+		if (k % 35 == 0)
+			for (tid = s0; tid < rs_slot_tid_next[2]; tid++)
+			{
+				best = 0; best_d = 0x7FFFFFFF;
+				for (t = t0; t < rs_slot_tid_next[5]; t++)
+				{
+					d = VectorLength(GetActorX(t) - GetActorX(tid), GetActorY(t) - GetActorY(tid)) >> 16;
+					if (d < best_d) { best_d = d; best = t; }
+				}
+				if (best && SetActivator(tid)) SetPointer(AAPTR_TARGET, best);
+			}
+		Delay(1);
+	}
+	if (RS_Log_On()) Log(s:"RSLOG lob-test-end tics=", d:k);
+}

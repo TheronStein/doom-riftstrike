@@ -1,0 +1,135 @@
+// Apply elemental effects and the healing aura. Record ability outcomes.
+
+#define RS_HEX_BURN_DMG     3            // damage per second burning
+#define RS_HEX_BURN_SECS    3            // seconds a burn lasts (RS_HexBurn MaxAmount)
+#define RS_HEX_CHILL_STEPS  15           // chill length in RS_HEX_CHILL_STEP tics (RS_HexChill MaxAmount): 3 s
+#define RS_HEX_CHILL_STEP   7
+#define RS_HEX_CHILL_PCT    30           // % slower while chilled
+#define RS_HEX_FROST_PCT    50           // with Frostbite (Wendigo upgrade)
+#define RS_HEX_HEAL         40           // Mystic Ambit heal per ally
+#define RS_HEX_LOG_CAP      80           // RSLOG lines per match (burns and chills are many)
+
+// Two map arrays (ACS allows 128 map variables). rs_hex_st[RS_HX_FROM]: shooter slot of the
+// missile being resolved (RS_NO_SLOT: none); SRC its TID; FROST 1 if it holds Frostbite (all
+// three only read inside the synchronous call chain that set them); LOGS RSLOG lines written.
+#define RS_HX_FROM  0
+#define RS_HX_SRC   1
+#define RS_HX_FROST 2
+#define RS_HX_LOGS  3
+int rs_hex_st[4] = { -1, 0, 0, 0 };
+str rs_hex_kind[2] = { "burn", "chill" };
+
+function int RS_Hex_LogOn (void)
+{
+	if (!RS_Log_On() || rs_hex_st[RS_HX_LOGS] >= RS_HEX_LOG_CAP) return 0;
+	rs_hex_st[RS_HX_LOGS]++;
+	return 1;
+}
+
+// A fire or ice missile hit something (activator: the missile; its target is the shooter).
+script "RS_Hex_Arm" (void)
+{
+	rs_hex_st[RS_HX_FROM] = RS_NO_SLOT;
+	rs_hex_st[RS_HX_SRC] = 0;
+	rs_hex_st[RS_HX_FROST] = 0;
+	if (!SetActivatorToTarget(0)) terminate;
+	rs_hex_st[RS_HX_SRC] = ActivatorTID();
+	rs_hex_st[RS_HX_FROM] = RS_Tid_Slot(ActivatorTID());
+	rs_hex_st[RS_HX_FROST] = CheckInventory("RS_Upg_Frostbite") > 0;
+}
+
+// The activator unit is the source of a radius effect of its own (Traductus's heal).
+script "RS_Hex_ArmSelf" (void)
+{
+	rs_hex_st[RS_HX_FROM] = RS_Tid_Slot(ActivatorTID());
+	rs_hex_st[RS_HX_SRC] = ActivatorTID();
+}
+
+// A monster near a fire (kind 0) or ice (kind 1) impact (activator). Burn or chill it if it is
+// a living enemy unit and not Massive.
+script "RS_Hex_Touch" (int kind)
+{
+	int tid = ActivatorTID(), slot = RS_Tid_Slot(tid), from = rs_hex_st[RS_HX_FROM];
+	if (slot == RS_NO_SLOT || from == RS_NO_SLOT) terminate;
+	if (RS_Slot_Team(slot) == RS_Slot_Team(from)) terminate;
+	if (!(ClassifyActor(tid) & ACTOR_ALIVE)) terminate;
+	int unit = rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT];
+	if (rs_unit_tab[unit][RS_UT_MASSIVE]) terminate;
+	int was;
+	if (kind == 0)
+	{
+		was = CheckInventory("RS_HexBurn");
+		TakeInventory("RS_HexBurn", RS_HEX_BURN_SECS);
+		GiveInventory("RS_HexBurn", RS_HEX_BURN_SECS);   // a new hit refreshes the burn
+		if (!was) ACS_NamedExecuteAlways("RS_Hex_Burn", 0, tid, rs_hex_st[RS_HX_SRC]);
+	}
+	else
+	{
+		was = CheckInventory("RS_HexChill");
+		TakeInventory("RS_HexChill", RS_HEX_CHILL_STEPS);
+		GiveInventory("RS_HexChill", RS_HEX_CHILL_STEPS);
+		int pct = RS_HEX_CHILL_PCT;
+		if (rs_hex_st[RS_HX_FROST]) pct = RS_HEX_FROST_PCT;
+		if (!was) ACS_NamedExecuteAlways("RS_Hex_Chill", 0, tid, pct);
+	}
+	if (!was && RS_Hex_LogOn())
+		Log(s:"RSLOG hex-", s:rs_hex_kind[kind], s:" tid=", d:tid, s:" unit=", s:rs_unit_name[unit], s:" by slot=", d:from,
+			s:" speed=", d:GetActorProperty(tid, APROP_Speed) >> 16);
+}
+
+// One burning unit: RS_HEX_BURN_DMG a second, dealt by the shooter (src), while RS_HexBurn lasts.
+script "RS_Hex_Burn" (int tid, int src)
+{
+	while (ClassifyActor(tid) & ACTOR_ALIVE)
+	{
+		Delay(35);
+		if (!(ClassifyActor(tid) & ACTOR_ALIVE) || CheckActorInventory(tid, "RS_HexBurn") <= 0) break;
+		TakeActorInventory(tid, "RS_HexBurn", 1);
+		// The shooter as the source, so a burn kill pays its owner; gone, the world burns.
+		if (!src || !SetActivator(src)) SetActivator(0);
+		Thing_Damage2(tid, RS_HEX_BURN_DMG, "RS_Fire");
+	}
+	TakeActorInventory(tid, "RS_HexBurn", RS_HEX_BURN_SECS);
+}
+
+// One chilled unit: Speed down by pct % while RS_HexChill lasts, then multiplied back.
+script "RS_Hex_Chill" (int tid, int pct)
+{
+	SetActorProperty(tid, APROP_Speed, GetActorProperty(tid, APROP_Speed) * (100 - pct) / 100);
+	while ((ClassifyActor(tid) & ACTOR_ALIVE) && CheckActorInventory(tid, "RS_HexChill") > 0)
+	{
+		Delay(RS_HEX_CHILL_STEP);
+		TakeActorInventory(tid, "RS_HexChill", 1);
+	}
+	TakeActorInventory(tid, "RS_HexChill", RS_HEX_CHILL_STEPS);
+	SetActorProperty(tid, APROP_Speed, GetActorProperty(tid, APROP_Speed) * 100 / (100 - pct));
+}
+
+// A unit near Traductus's cast (activator): heal it if it is a unit of his team.
+script "RS_Hex_Heal" (void)
+{
+	int tid = ActivatorTID(), slot = RS_Tid_Slot(tid), from = rs_hex_st[RS_HX_FROM];
+	if (slot == RS_NO_SLOT || from == RS_NO_SLOT) terminate;
+	if (RS_Slot_Team(slot) != RS_Slot_Team(from)) terminate;
+	int before = GetActorProperty(tid, APROP_Health);
+	HealThing(RS_HEX_HEAL);
+	if (GetActorProperty(tid, APROP_Health) > before) RS_Heal_Show(tid);   // the green aura (rs_heroes.acs)
+	if (GetActorProperty(tid, APROP_Health) > before && RS_Hex_LogOn())
+		Log(s:"RSLOG hex-heal tid=", d:tid, s:" unit=", s:rs_unit_name[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]],
+			s:" ", d:before, s:" -> ", d:GetActorProperty(tid, APROP_Health), s:" by tid=", d:rs_hex_st[RS_HX_SRC]);
+}
+
+// Ability log from the Hexen actors (activator: the caster): 2 korax-command, 3 hardened-hide,
+// 4 repulsion, 5 reflection, 6 summon-bishops.
+script "RS_Hex_Log" (int what)
+{
+	if (!RS_Hex_LogOn()) terminate;
+	str name = "?";
+	if (what == 2) name = "korax-command";
+	if (what == 3) name = "hardened-hide";
+	if (what == 4) name = "repulsion";
+	if (what == 5) name = "reflection";
+	if (what == 6) name = "summon-bishops";
+	Log(s:"RSLOG hex-", s:name, s:" tid=", d:ActivatorTID(), s:" slot=", d:RS_Tid_Slot(ActivatorTID()),
+		s:" health=", d:GetActorProperty(0, APROP_Health));
+}

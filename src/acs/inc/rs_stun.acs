@@ -1,0 +1,97 @@
+// Apply area stuns and restore affected units as their timers expire.
+
+#define RS_STUN_RADIUS       144.0      // the Demon is 30 wide: about two rows of a formation
+#define RS_STUN_REACH_Z      64.0
+#define RS_STUN_TICS         87         // 2.5 s
+#define RS_STUN_MASSIVE_PCT  50
+#define RS_STUN_STAR_Z       6.0        // the stars' base this far over the head
+
+function int RS_Stun_Length (void)
+{
+	if (GetCVar("rs_test_stun") > 0) return GetCVar("rs_test_stun");
+	return RS_STUN_TICS;
+}
+
+function int RS_Stun_MassivePct (void)
+{
+	if (GetCVar("rs_test_stun_massive") > 0) return GetCVar("rs_test_stun_massive") - 1;
+	return RS_STUN_MASSIVE_PCT;
+}
+
+// Stuns the unit `tid` for `tics`; a Massive or Heroic unit for RS_Stun_MassivePct of it.
+// Returns RS_STUN_OK or RS_STUN_HALF (stunned), RS_STUN_NO (it cannot be stunned now: not
+// shootable, a charging Lost Soul, +NOPAIN), RS_STUN_ALREADY (it is stunned) or RS_STUN_IMMUNE
+// (a Massive / Heroic unit while their share is 0). The caller checks team, reach and sight.
+#define RS_STUN_OK       1
+#define RS_STUN_HALF     2
+#define RS_STUN_NO       0
+#define RS_STUN_ALREADY  -1
+#define RS_STUN_IMMUNE   -2
+function int RS_Stun_Unit (int tid, int tics)
+{
+	int unit, r = RS_STUN_OK;
+	if (!CheckFlag(tid, "SHOOTABLE") || CheckFlag(tid, "SKULLFLY") || CheckFlag(tid, "NOPAIN")) return RS_STUN_NO;
+	if (CheckActorInventory(tid, "RS_Stunned")) return RS_STUN_ALREADY;
+	unit = rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT];
+	if (rs_unit_tab[unit][RS_UT_MASSIVE] || (rs_unit_tab[unit][RS_UT_LIMIT] & RS_UL_HERO))
+	{
+		tics = tics * RS_Stun_MassivePct() / 100;
+		r = RS_STUN_HALF;
+		if (tics <= 0) return RS_STUN_IMMUNE;
+	}
+	if (tics <= 0) return RS_STUN_NO;
+	GiveActorInventory(tid, "RS_Stunned", 1);
+	SetActorState(tid, "Stunned");
+	ACS_NamedExecuteAlways("RS_Stun_Hold", 0, tid, tics);
+	return r;
+}
+
+script "RS_Burrow_Stun" (void)
+{
+	int me = ActivatorTID(), slot = RS_Tid_Slot(me);
+	if (slot == RS_NO_SLOT) terminate;
+	int mx = GetActorX(0), my = GetActorY(0), mz = GetActorZ(0), tics = RS_Stun_Length();
+	int enemy = 1 - RS_Slot_Team(slot), s, tid, r, n = 0, massive = 0, already = 0, skipped = 0, near = 0;
+	for (s = enemy * RS_SLOTS_PER_TEAM; s < (enemy + 1) * RS_SLOTS_PER_TEAM; s++)
+	{
+		for (tid = RS_TID_UNIT_BASE + s * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (s + 1) * RS_TID_SLOT_SPAN; tid++)
+		{
+			if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+			if (VectorLength(GetActorX(tid) - mx, GetActorY(tid) - my) - GetActorProperty(tid, APROP_Radius) > RS_STUN_RADIUS) continue;
+			if (RS_Abs(GetActorZ(tid) - mz) > RS_STUN_REACH_Z) continue;
+			near++;
+			if (!CheckSight(0, tid, 0)) { skipped++; continue; }
+			r = RS_Stun_Unit(tid, tics);
+			if (r == RS_STUN_NO) { skipped++; continue; }
+			if (r == RS_STUN_ALREADY) { already++; continue; }
+			if (r == RS_STUN_IMMUNE) { massive++; continue; }
+			if (r == RS_STUN_HALF) massive++;
+			n++;
+		}
+	}
+	// Test runs: the first eruption that stuns anything takes duel scene 23's camera (RS_Cast_Cam).
+	if (n && RS_Log_On()) ACS_NamedExecuteAlways("RS_Cast_Cam", 0);
+	if (RS_Log_On()) Log(s:"RSLOG burrow-stun tid=", d:me, s:" slot=", d:slot, s:" t=", d:Timer() / 35, s:" near=", d:near,
+		s:" stunned=", d:n, s:" massive=", d:massive, s:" already=", d:already, s:" skipped=", d:skipped,
+		s:" tics=", d:tics, s:" massive_tics=", d:tics * RS_Stun_MassivePct() / 100);
+}
+
+// One stunned unit: the dazed stars (RS_StunStars) over its head for `tics`, then the stun ends.
+// RSLOG stun-end counts the attacks it started meanwhile (RS_Shot, RS_TRACE_SHOTS builds only).
+script "RS_Stun_Hold" (int tid, int tics)
+{
+	int star = UniqueTID(), shots = CheckActorInventory(tid, "RS_Shot"), end = Timer() + tics, held = 0;
+	SpawnForced("RS_StunStars", GetActorX(tid), GetActorY(tid),
+		GetActorZ(tid) + GetActorProperty(tid, APROP_Height) + RS_STUN_STAR_Z, star, 0);
+	while ((ClassifyActor(tid) & ACTOR_ALIVE) && Timer() < end)
+	{
+		SetActorPosition(star, GetActorX(tid), GetActorY(tid), GetActorZ(tid) + GetActorProperty(tid, APROP_Height) + RS_STUN_STAR_Z, 0);
+		held++;
+		Delay(1);
+	}
+	Thing_Remove(star);
+	TakeActorInventory(tid, "RS_Stunned", 1);
+	if (RS_Log_On()) Log(s:"RSLOG stun-end tid=", d:tid, s:" unit=", s:rs_unit_name[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]],
+		s:" held=", d:held, s:" of=", d:tics, s:" alive=", d:(ClassifyActor(tid) & ACTOR_ALIVE) != 0,
+		s:" shots=", d:CheckActorInventory(tid, "RS_Shot") - shots);
+}

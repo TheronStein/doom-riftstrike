@@ -1,0 +1,245 @@
+// Coordinate squad passives, area healing and sentry deployment.
+
+#define RS_HERO_HEAL_EVERY    105
+#define RS_HERO_SENTRY_FIRST  35       // tics of fighting before the first sentry
+#define RS_HERO_SENTRY_EVERY  630      // 18 s
+#define RS_HERO_SENTRY_LIFE   875      // 25 s
+#define RS_HERO_LINK_EVERY    35
+#define RS_HERO_LINK_RANGE    512
+#define RS_HERO_LINK_MAX      4
+#define RS_HERO_TICK          7        // poll step of the Tactician's loop
+#define RS_HERO_LOG_CAP       80       // RSLOG lines per match
+#define RS_HERO_HEAL_UNITS    4        // damaged units one Field Heal pulse heals, besides Crash herself
+#define RS_HERO_IMPACT_RADIUS 160.0    // Heavy Impact: the Vanguard's reach
+#define RS_HERO_IMPACT_Z      64.0
+#define RS_HERO_IMPACT_TICS   53       // 1.5 s (half on Massive and Heroic units, rs_stun.acs)
+#define RS_HERO_CHARGE_TICS   35       // Demolition Charge: 1 s
+
+// One array (ACS allows 128 map variables): FROM the slot of the pulse or blast being resolved
+// and LEFT the units it may still reach, SELF the tid of the Crash whose heal pulse it is (all
+// three only read inside the synchronous chain that set them); LOGS RSLOG lines written.
+#define RS_HR_FROM 0
+#define RS_HR_LOGS 1
+#define RS_HR_LEFT 2
+#define RS_HR_SELF 3
+int rs_hero_st[4] = { -1, 0, 0, 0 };
+
+function int RS_Hero_LogOn (void)
+{
+	if (!RS_Log_On() || rs_hero_st[RS_HR_LOGS] >= RS_HERO_LOG_CAP) return 0;
+	rs_hero_st[RS_HR_LOGS]++;
+	return 1;
+}
+
+// RSLOG from the hero actors (activator: the hero): 0 pipebomb, 3 salvo, 4 charge.
+script "RS_Hero_Log" (int what)
+{
+	if (!RS_Hero_LogOn()) terminate;
+	str name = "?";
+	if (what == 0) name = "pipebomb";
+	if (what == 3) name = "salvo";
+	if (what == 4) name = "charge";
+	Log(s:"RSLOG hero-", s:name, s:" tid=", d:ActivatorTID(), s:" slot=", d:RS_Tid_Slot(ActivatorTID()),
+		s:" health=", d:GetActorProperty(0, APROP_Health));
+}
+
+// The activator (Crash) starts a heal pulse: its touches are resolved against her slot, for
+// `units` units at most.
+script "RS_Hero_Arm" (int units)
+{
+	rs_hero_st[RS_HR_FROM] = RS_Tid_Slot(ActivatorTID());
+	rs_hero_st[RS_HR_LEFT] = units;
+	rs_hero_st[RS_HR_SELF] = ActivatorTID();
+}
+
+script "RS_Hero_Heal" (int amount)
+{
+	int tid = ActivatorTID(), slot = RS_Tid_Slot(tid), from = rs_hero_st[RS_HR_FROM];
+	int own = tid == rs_hero_st[RS_HR_SELF];
+	if (slot == RS_NO_SLOT || from == RS_NO_SLOT) terminate;
+	if (!own && rs_hero_st[RS_HR_LEFT] <= 0) terminate;
+	if (RS_Slot_Team(slot) != RS_Slot_Team(from)) terminate;
+	if (!(ClassifyActor(tid) & ACTOR_ALIVE)) terminate;
+	int before = GetActorProperty(tid, APROP_Health);
+	if (CheckInventory("RS_FieldHealed")) terminate;
+	if (before >= GetActorProperty(tid, APROP_SpawnHealth)) terminate;
+	GiveInventory("RS_FieldHealed", 1);
+	if (!own) rs_hero_st[RS_HR_LEFT]--;
+	HealThing(amount);
+	RS_Heal_Show(tid);
+	// Nested: ACC's && evaluates every operand, and RS_Hero_LogOn counts a line each call.
+	if (own)
+	{
+		if (RS_Hero_LogOn()) Log(s:"RSLOG hero-heal self tid=", d:tid, s:" ", d:before, s:" -> ", d:GetActorProperty(tid, APROP_Health));
+	}
+}
+
+// Crash's loop (her spawn script): the Field Heal pulses.
+script "RS_Hero_Medic" (void)
+{
+	int hp, twin;
+	while (ClassifyActor(0) & ACTOR_ALIVE)
+	{
+		Delay(RS_HERO_HEAL_EVERY);
+		if (!(ClassifyActor(0) & ACTOR_ALIVE)) terminate;
+		// The pulse resolves at once (RS_Hero_Arm and RS_Hero_Heal run synchronously inside its
+		// pickup), so LEFT and her own health say whether it healed anyone.
+		hp = GetActorProperty(0, APROP_Health);
+		twin = CheckInventory("RS_Upg_TwinBeam") > 0;
+		if (twin) GiveInventory("RS_CrashPulseUp", 1);
+		else GiveInventory("RS_CrashPulse", 1);
+		if (rs_hero_st[RS_HR_LEFT] < RS_HERO_HEAL_UNITS || GetActorProperty(0, APROP_Health) > hp)
+			ACS_NamedExecuteAlways("RS_Hero_HealRing", 0, ActivatorTID(), twin);
+	}
+}
+
+script "RS_Hero_HealRing" (int crash, int twin) CLIENTSIDE
+{
+	if (!(ClassifyActor(crash) & ACTOR_ALIVE)) terminate;
+	if (twin) SpawnForced("RS_HealRingSeedUp", GetActorX(crash), GetActorY(crash), GetActorZ(crash) + 16.0, 0, 0);
+	else SpawnForced("RS_HealRingSeed", GetActorX(crash), GetActorY(crash), GetActorZ(crash) + 16.0, 0, 0);
+}
+
+function void RS_Heal_Show (int tid)
+{
+	if (!tid || CheckActorInventory(tid, "RS_HealShown")) return;
+	GiveActorInventory(tid, "RS_HealShown", 1);
+	ACS_NamedExecuteAlways("RS_Hero_HealAura", 0, tid);
+}
+
+// The activator is about to heal itself (its next state gives the health): nothing at full health.
+script "RS_Heal_Aura" (void)
+{
+	if (GetActorProperty(0, APROP_Health) >= GetActorProperty(0, APROP_SpawnHealth)) terminate;
+	RS_Heal_Show(ActivatorTID());
+}
+
+script "RS_Hero_HealAura" (int unit) CLIENTSIDE
+{
+	int plus, k, r;
+	if (!(ClassifyActor(unit) & ACTOR_ALIVE)) terminate;
+	r = (GetActorProperty(unit, APROP_Radius) >> 16) + 10;
+	for (k = 0; k < 3; k++)
+	{
+		plus = UniqueTID();
+		if (!SpawnForced("RS_HealPlus", GetActorX(unit), GetActorY(unit), GetActorZ(unit), plus, 0)) continue;
+		SetUserVariable(plus, "user_a", k * 120);
+		SetUserVariable(plus, "user_r", r);
+		SetUserVariable(plus, "user_z", 6 + k * 10);
+		SetActivator(plus);
+		SetPointer(AAPTR_TARGET, unit);
+		Thing_ChangeTID(0, 0);
+	}
+}
+
+// The Tactician's loop (his spawn script): a sentry early in a fight, then one every 18 s of it.
+script "RS_Hero_Tactician" (void)
+{
+	int wait = RS_HERO_SENTRY_FIRST;
+	while (ClassifyActor(0) & ACTOR_ALIVE)
+	{
+		Delay(RS_HERO_TICK);
+		if (!(ClassifyActor(0) & ACTOR_ALIVE)) terminate;
+		if (!CheckInventory("RS_InFight")) continue;
+		wait -= RS_HERO_TICK;
+		if (wait > 0) continue;
+		ACS_NamedExecuteAlways("RS_Brood_Spawn", 0, 0);
+		wait = RS_HERO_SENTRY_EVERY;
+	}
+}
+
+// A sentry's life (its spawn script): then the world ends it (units.toml bounty = false).
+script "RS_Hero_Sentry" (void)
+{
+	int tid = ActivatorTID(), t;
+	for (t = 0; t < RS_HERO_SENTRY_LIFE; t += 35)
+	{
+		Delay(35);
+		if (!(ClassifyActor(tid) & ACTOR_ALIVE)) terminate;
+	}
+	SetActivator(0);
+	Thing_Damage2(tid, 100000, "None");
+}
+
+// One hero stun on the enemy unit `tid`: rs_stun.acs RS_Stun_Unit, unless a hero stunned it in
+// the last 6 s (RS_HeroStunGuard: ten Vanguards must not hold a wave in place).
+function int RS_Hero_Stun (int tid, int tics)
+{
+	if (CheckActorInventory(tid, "RS_HeroStunGuard")) return 0;
+	if (RS_Stun_Unit(tid, tics) <= 0) return 0;
+	GiveActorInventory(tid, "RS_HeroStunGuard", 1);
+	return 1;
+}
+
+script "RS_Hero_Impact" (void)
+{
+	int me = ActivatorTID(), slot = RS_Tid_Slot(me);
+	if (slot == RS_NO_SLOT) terminate;
+	int mx = GetActorX(0), my = GetActorY(0), mz = GetActorZ(0), enemy = 1 - RS_Slot_Team(slot), s, tid, n = 0;
+	for (s = enemy * RS_SLOTS_PER_TEAM; s < (enemy + 1) * RS_SLOTS_PER_TEAM; s++)
+	{
+		for (tid = RS_TID_UNIT_BASE + s * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (s + 1) * RS_TID_SLOT_SPAN; tid++)
+		{
+			if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+			if (VectorLength(GetActorX(tid) - mx, GetActorY(tid) - my) - GetActorProperty(tid, APROP_Radius) > RS_HERO_IMPACT_RADIUS) continue;
+			if (RS_Abs(GetActorZ(tid) - mz) > RS_HERO_IMPACT_Z) continue;
+			if (!CheckSight(0, tid, 0)) continue;
+			n += RS_Hero_Stun(tid, RS_HERO_IMPACT_TICS);
+		}
+	}
+	if (RS_Hero_LogOn()) Log(s:"RSLOG hero-impact tid=", d:me, s:" slot=", d:slot, s:" stunned=", d:n);
+}
+
+// Demolition Charge: the blast (activator: the charge, whose target is the Scouter that threw
+// it) records his slot; its touches then stun the enemy units among the monsters it reached.
+script "RS_Hero_ChargeArm" (void)
+{
+	rs_hero_st[RS_HR_FROM] = RS_NO_SLOT;
+	if (!SetActivatorToTarget(0)) terminate;
+	rs_hero_st[RS_HR_FROM] = RS_Tid_Slot(ActivatorTID());
+}
+
+script "RS_Hero_ChargeHit" (void)
+{
+	int tid = ActivatorTID(), slot = RS_Tid_Slot(tid), from = rs_hero_st[RS_HR_FROM];
+	if (slot == RS_NO_SLOT || from == RS_NO_SLOT) terminate;
+	if (RS_Slot_Team(slot) == RS_Slot_Team(from)) terminate;
+	if (!(ClassifyActor(tid) & ACTOR_ALIVE)) terminate;
+	if (!RS_Hero_Stun(tid, RS_HERO_CHARGE_TICS)) terminate;
+	if (RS_Hero_LogOn()) Log(s:"RSLOG hero-charge-stun tid=", d:tid, s:" unit=", s:rs_unit_name[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]]);
+}
+
+// Phobos's loop (his spawn script): Squad Link, once the upgrade is owned.
+script "RS_Hero_Link" (void)
+{
+	int me = ActivatorTID(), slot = RS_Tid_Slot(me), first, tid, n, i, dx, dy, held = 0;
+	if (slot == RS_NO_SLOT) terminate;
+	first = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN;
+	while (ClassifyActor(0) & ACTOR_ALIVE)
+	{
+		Delay(RS_HERO_LINK_EVERY);
+		if (!(ClassifyActor(0) & ACTOR_ALIVE)) terminate;
+		if (!CheckInventory("RS_Upg_SquadLink")) continue;
+		n = 0;
+		for (tid = first; tid < first + RS_TID_SLOT_SPAN && n < RS_HERO_LINK_MAX; tid++)
+		{
+			if (tid == me) continue;
+			if (!(rs_unit_tab[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_LIMIT] & RS_UL_HERO)) continue;
+			if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+			dx = (GetActorX(tid) - GetActorX(0)) >> 16;
+			dy = (GetActorY(tid) - GetActorY(0)) >> 16;
+			if (dx * dx + dy * dy <= RS_HERO_LINK_RANGE * RS_HERO_LINK_RANGE) n++;
+		}
+		// One tier at a time: two PowerDamage items would multiply.
+		for (i = 1; i <= RS_HERO_LINK_MAX; i++)
+		{
+			if (i != n) TakeInventory(StrParam(s:"RS_Link", d:i), 1);
+		}
+		if (n) GiveInventory(StrParam(s:"RS_Link", d:n), 1);
+		if (n != held)
+		{
+			held = n;
+			if (RS_Hero_LogOn()) Log(s:"RSLOG hero-link tid=", d:me, s:" slot=", d:slot, s:" heroes=", d:n, s:" damage=+", d:n * 10, s:"%");
+		}
+	}
+}

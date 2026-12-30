@@ -1,0 +1,220 @@
+// Resolve reinforcement beacons, command auras and timed combat boosts.
+
+#define RS_FRONT_BEACON_DIST    64.0     // behind the Commando
+#define RS_FRONT_BEACON_REBELS  3
+#define RS_FRONT_BEACON_FIRST   35       // tics to the first rebel
+#define RS_FRONT_BEACON_GAP     70       // tics between rebels (three over 5 s)
+#define RS_FRONT_BEACON_SIDE    40.0     // rebels arrive this far to either side of the beacon
+#define RS_FRONT_BEACON_LIFE    700      // a beacon rebel's life (20 s)
+#define RS_FRONT_LOG_CAP        80       // RSLOG lines per match
+#define RS_FRONT_RALLY_LOGS     8        // of them rally lines (one per newly rallied unit)
+#define RS_FRONT_CRY_CROWD      6        // allies within 512 for a Battle Cry
+#define RS_FRONT_CRY_SPEED      125      // % of Speed while crying
+#define RS_FRONT_STIM_SPEED     150      // % of Speed while stimmed
+#define RS_FRONT_CONCUSS_PCT    40       // % slower while concussed
+
+// One array (ACS allows 128 map variables): LOGS RSLOG lines written; FROM the slot of the pulse
+// being resolved (only read inside the synchronous chain that set it); COUNT allies counted by
+// RS_CryCount; RALLY rally lines written.
+#define RS_FR_LOGS  0
+#define RS_FR_FROM  1
+#define RS_FR_COUNT 2
+#define RS_FR_RALLY 3
+int rs_front_st[4] = { 0, -1, 0, 0 };
+
+function int RS_Front_LogOn (void)
+{
+	if (!RS_Log_On() || rs_front_st[RS_FR_LOGS] >= RS_FRONT_LOG_CAP) return 0;
+	rs_front_st[RS_FR_LOGS]++;
+	return 1;
+}
+
+// RSLOG from the Front's actors (activator: the unit): 0 shield (Shield Block), 1 fallback
+// (Black Ops), 5 battle-cry (with the crowd counted), 8 shield-bash.
+script "RS_Front_Log" (int what)
+{
+	if (!RS_Front_LogOn()) terminate;
+	str name = "?";
+	if (what == 0) name = "shield";
+	if (what == 1) name = "fallback";
+	if (what == 5) name = StrParam(s:"battle-cry crowd=", d:rs_front_st[RS_FR_COUNT]);
+	if (what == 8) name = "shield-bash";
+	Log(s:"RSLOG ", s:name, s:" tid=", d:ActivatorTID(), s:" slot=", d:RS_Tid_Slot(ActivatorTID()),
+		s:" health=", d:GetActorProperty(0, APROP_Health));
+}
+
+// The Commando (activator) plants its beacon.
+script "RS_Front_Beacon" (void)
+{
+	int me = ActivatorTID(), slot = RS_Tid_Slot(me);
+	if (slot == RS_NO_SLOT) terminate;
+	int unit = rs_unit_tab[rs_tid_tab[me - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_BROOD];
+	if (unit < 0) terminate;
+	int ang = GetActorAngle(0) + 0.5;
+	int x = GetActorX(0) + FixedMul(cos(ang), RS_FRONT_BEACON_DIST);
+	int y = GetActorY(0) + FixedMul(sin(ang), RS_FRONT_BEACON_DIST);
+	int z = GetActorFloorZ(0);
+	str cls = "RS_FrontBeacon_Blue";
+	if (RS_Slot_Team(slot) == RS_TEAM_RED) cls = "RS_FrontBeacon_Red";
+	int beacon = UniqueTID();
+	// Behind it, or at its feet if that spot is a wall.
+	if (!Spawn(cls, x, y, z, beacon, ang >> 8))
+	{
+		x = GetActorX(0); y = GetActorY(0);
+		if (!SpawnForced(cls, x, y, z, beacon, ang >> 8)) terminate;
+	}
+	if (RS_Front_LogOn()) Log(s:"RSLOG beacon tid=", d:me, s:" slot=", d:slot, s:" x=", d:x >> 16, s:" y=", d:y >> 16);
+	int i, k, tid, side, sx, sy;
+	for (i = 0; i < RS_FRONT_BEACON_REBELS; i++)
+	{
+		if (i) Delay(RS_FRONT_BEACON_GAP);
+		else Delay(RS_FRONT_BEACON_FIRST);
+		if (!(ClassifyActor(beacon) & ACTOR_ALIVE))
+		{
+			if (RS_Front_LogOn()) Log(s:"RSLOG beacon-lost slot=", d:slot, s:" n=", d:i + 1);
+			break;
+		}
+		if (RS_Brood_Count(slot) >= RS_BROOD_CAP) continue;
+		// Beside the beacon: the first free of five spots across it (a rebel that has not
+		// moved yet, the Commando or a wall can block one).
+		tid = 0;
+		for (k = 0; k < 5 && !tid; k++)
+		{
+			side = ((k + 1) / 2) * RS_FRONT_BEACON_SIDE;
+			if (k % 2) side = -side;
+			sx = GetActorX(beacon) + FixedMul(cos(ang + 0.25), side);
+			sy = GetActorY(beacon) + FixedMul(sin(ang + 0.25), side);
+			tid = RS_Brood_Make(slot, unit, sx, sy, GetActorZ(beacon), ang + 0.5, 0);
+		}
+		if (!tid)
+		{
+			if (RS_Front_LogOn()) Log(s:"RSLOG beacon-blocked slot=", d:slot, s:" n=", d:i + 1);
+			continue;
+		}
+		RS_Brood_Mark(tid);
+		Spawn("TeleportFog", sx, sy, GetActorZ(beacon), 0, ang >> 8);
+		ACS_NamedExecuteAlways("RS_Front_BeaconLife", 0, tid);
+		if (RS_Front_LogOn()) Log(s:"RSLOG beacon-rebel tid=", d:tid, s:" slot=", d:slot, s:" n=", d:i + 1,
+			s:" alive=", d:RS_Brood_Count(slot));
+	}
+	Delay(RS_FRONT_BEACON_FIRST);
+	if (ClassifyActor(beacon) & ACTOR_ALIVE)
+	{
+		Spawn("TeleportFog", GetActorX(beacon), GetActorY(beacon), GetActorZ(beacon), 0, 0);
+		Thing_Remove(beacon);
+	}
+}
+
+// A beacon rebel's 20 s: then the world kills it (no killer is paid: bounty = false).
+script "RS_Front_BeaconLife" (int tid)
+{
+	int t;
+	for (t = 0; t < RS_FRONT_BEACON_LIFE; t += 35)
+	{
+		Delay(35);
+		if (!(ClassifyActor(tid) & ACTOR_ALIVE)) terminate;
+	}
+	SetActivator(0);
+	Spawn("TeleportFog", GetActorX(tid), GetActorY(tid), GetActorZ(tid), 0, 0);
+	Thing_Damage2(tid, 100000, "None");
+}
+
+// ---------------------------------------------------------------- Front Command, Battle Cry
+
+// The activator (Macil) starts a pulse: its touches are resolved against his slot.
+script "RS_Front_Arm" (void)
+{
+	rs_front_st[RS_FR_FROM] = RS_Tid_Slot(ActivatorTID());
+	rs_front_st[RS_FR_COUNT] = 0;
+	// Test scene 23 (rs_duel_lead): Blue's leader has no aura, so the aura can be measured.
+	if (CheckInventory("RS_TestNoAura")) rs_front_st[RS_FR_FROM] = RS_NO_SLOT;
+}
+
+// Whether the activator (a touched monster) is a living unit of the pulse's team.
+function int RS_Front_Ally (void)
+{
+	int tid = ActivatorTID(), slot = RS_Tid_Slot(tid), from = rs_front_st[RS_FR_FROM];
+	if (slot == RS_NO_SLOT || from == RS_NO_SLOT) return 0;
+	if (RS_Slot_Team(slot) != RS_Slot_Team(from)) return 0;
+	return (ClassifyActor(tid) & ACTOR_ALIVE) != 0;
+}
+
+script "RS_Front_Rally" (void)
+{
+	if (!RS_Front_Ally()) terminate;
+	int tid = ActivatorTID();
+	if (rs_unit_tab[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_MASSIVE]) terminate;
+	// Nested: ACC's && evaluates every operand, and RS_Front_LogOn counts a line each call.
+	if (!CheckInventory("RS_Rallied") && rs_front_st[RS_FR_RALLY] < RS_FRONT_RALLY_LOGS)
+	{
+		rs_front_st[RS_FR_RALLY]++;
+		if (RS_Front_LogOn()) Log(s:"RSLOG rally tid=", d:tid, s:" unit=", s:rs_unit_name[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]],
+			s:" slot=", d:RS_Tid_Slot(tid), s:" by slot=", d:rs_front_st[RS_FR_FROM]);
+	}
+	GiveInventory("RS_Rallied", 1);
+}
+
+script "RS_Front_CryCount" (void)
+{
+	if (RS_Front_Ally()) rs_front_st[RS_FR_COUNT]++;
+}
+
+// The activator (Macil) may cry: RS_CryReady when the crowd is big enough.
+script "RS_Front_CryCheck" (void)
+{
+	if (rs_front_st[RS_FR_COUNT] >= RS_FRONT_CRY_CROWD) GiveInventory("RS_CryReady", 1);
+}
+
+script "RS_Front_Cry" (void)
+{
+	if (!RS_Front_Ally()) terminate;
+	int tid = ActivatorTID(), was = CheckInventory("RS_Crying");
+	GiveInventory("RS_Crying", 1);   // a second cry refreshes it
+	if (!was) ACS_NamedExecuteAlways("RS_Front_CrySpeed", 0, tid);
+}
+
+// Speed x1.25 while RS_Crying lasts, multiplied back (a speed upgrade or a slow taken meanwhile stays).
+script "RS_Front_CrySpeed" (int tid)
+{
+	SetActorProperty(tid, APROP_Speed, GetActorProperty(tid, APROP_Speed) * RS_FRONT_CRY_SPEED / 100);
+	while ((ClassifyActor(tid) & ACTOR_ALIVE) && CheckActorInventory(tid, "RS_Crying") > 0) Delay(7);
+	SetActorProperty(tid, APROP_Speed, GetActorProperty(tid, APROP_Speed) * 100 / RS_FRONT_CRY_SPEED);
+}
+
+// ---------------------------------------------------------------- Stimpack, Concussive Shells
+
+// The activator stims: `cost` HP (its Stim state checked it stays above half health), then
+// Speed x1.5 for as long as RS_Stimmed lasts.
+script "RS_Front_Stim" (int cost)
+{
+	int tid = ActivatorTID();
+	SetActorProperty(0, APROP_Health, RS_Max(1, GetActorProperty(0, APROP_Health) - cost));
+	if (RS_Front_LogOn()) Log(s:"RSLOG stim tid=", d:tid, s:" health=", d:GetActorProperty(0, APROP_Health));
+	SetActorProperty(0, APROP_Speed, GetActorProperty(0, APROP_Speed) * RS_FRONT_STIM_SPEED / 100);
+	while ((ClassifyActor(tid) & ACTOR_ALIVE) && CheckActorInventory(tid, "RS_Stimmed") > 0) Delay(7);
+	SetActorProperty(tid, APROP_Speed, GetActorProperty(tid, APROP_Speed) * 100 / RS_FRONT_STIM_SPEED);
+}
+
+// A monster near a Concussive Shells hit (activator). rs_hex_st holds the shooter (RS_Hex_Arm).
+script "RS_Front_Concuss" (void)
+{
+	int tid = ActivatorTID(), slot = RS_Tid_Slot(tid), from = rs_hex_st[RS_HX_FROM];
+	if (slot == RS_NO_SLOT || from == RS_NO_SLOT) terminate;
+	if (RS_Slot_Team(slot) == RS_Slot_Team(from)) terminate;
+	if (!(ClassifyActor(tid) & ACTOR_ALIVE)) terminate;
+	if (rs_unit_tab[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_MASSIVE]) terminate;
+	int was = CheckInventory("RS_Concussed");
+	GiveInventory("RS_Concussed", 1);   // a further hit refreshes the second
+	if (was) terminate;
+	if (RS_Front_LogOn()) Log(s:"RSLOG concuss tid=", d:tid, s:" unit=", s:rs_unit_name[rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT]],
+		s:" by slot=", d:from);
+	ACS_NamedExecuteAlways("RS_Front_Slow", 0, tid);
+}
+
+// One concussed unit: slowed until RS_Concussed runs out, then multiplied back.
+script "RS_Front_Slow" (int tid)
+{
+	SetActorProperty(tid, APROP_Speed, GetActorProperty(tid, APROP_Speed) * (100 - RS_FRONT_CONCUSS_PCT) / 100);
+	while ((ClassifyActor(tid) & ACTOR_ALIVE) && CheckActorInventory(tid, "RS_Concussed") > 0) Delay(5);
+	SetActorProperty(tid, APROP_Speed, GetActorProperty(tid, APROP_Speed) * 100 / (100 - RS_FRONT_CONCUSS_PCT));
+}

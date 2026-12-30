@@ -1,0 +1,89 @@
+// Track visibility and detection across teams as units enter and leave the field.
+
+#define RS_CLOAK_TICS    17      // tics between passes
+#define RS_CLOAK_TIER    2
+#define RS_CLOAK_ALPHA   0.5     // a bought cloak's look (the ghosts' RenderStyle Translucent)
+#define RS_CLOAK_MSG_ID  3       // HudMessageBold id (1 = Bastion / winner messages, 2 = rs_final.acs)
+
+// Per team, one table (riftstrike.acs is at ACS's limit of 128 map variables):
+#define RS_CK_DET        0       // living detectors at the last pass
+#define RS_CK_NOW        1       // the same, being counted by the running pass
+#define RS_CK_MET        2       // 1 = the team has faced a cloaked enemy unit this match (rs_ai.acs RS_AI_WantsDetector)
+int rs_cloak_tab[2][3];
+
+// The first time `team` fields a cloaked unit: everyone is told the rule once.
+function void RS_Cloak_Announce (int team)
+{
+	rs_cloak_tab[1 - team][RS_CK_MET] = 1;
+	if (RS_Log_On()) Log(s:"RSLOG cloak-met team=", s:rs_team_name[1 - team], s:" cloaked-by=", s:rs_team_name[team]);
+	HudMessageBold(s:"\cf", s:rs_team_name[team], s:" fields cloaked units\n\cjshots pass through them until ",
+		s:rs_team_name[1 - team], s:" fields a detector";
+		HUDMSG_FADEOUT, RS_CLOAK_MSG_ID, CR_UNTRANSLATED, 0.5, 0.3, 4.0, 1.0);
+}
+
+function void RS_Cloak_Pass (void)
+{
+	int slot, team, tid, unit, bits, seen, live, hide, mine, up;
+	rs_cloak_tab[0][RS_CK_NOW] = 0;
+	rs_cloak_tab[1][RS_CK_NOW] = 0;
+	for (slot = 0; slot < RS_SLOTS; slot++)
+	{
+		// Every slot, active or not: the test scenes field their armies on seats that are off.
+		team = RS_Slot_Team(slot);
+		seen = rs_cloak_tab[1 - team][RS_CK_DET] > 0;
+		live = rs_tier[slot] >= RS_CLOAK_TIER;
+		hide = live && !seen;
+		for (tid = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN; tid < RS_TID_UNIT_BASE + (slot + 1) * RS_TID_SLOT_SPAN; tid++)
+		{
+			unit = rs_tid_tab[tid - RS_TID_UNIT_BASE][RS_TD_UNIT];
+			bits = rs_unit_tab[unit][RS_UT_TYPES];
+			if (!(bits & (RS_TYPE_CLOAKED | RS_TYPE_DETECTOR))) continue;
+			if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+			if (bits & RS_TYPE_DETECTOR) rs_cloak_tab[team][RS_CK_NOW]++;
+			if (bits & RS_TYPE_CLOAKED)
+			{
+				// Its cloak bought (or given): `mine`. Nested ifs: ACC evaluates both sides of &&.
+				mine = 1;
+				up = rs_unit_tab[unit][RS_UT_CLOAKUP];
+				if (up >= 0)
+				{
+					mine = CheckActorInventory(tid, rs_unitup_token[up]) > 0;
+					if (mine)
+					{
+						if (GetActorProperty(tid, APROP_RenderStyle) != STYLE_Translucent)
+						{
+							SetActorProperty(tid, APROP_RenderStyle, STYLE_Translucent);
+							SetActorProperty(tid, APROP_Alpha, RS_CLOAK_ALPHA);
+							if (RS_Log_On()) Log(s:"RSLOG cloak-look tid=", d:tid, s:" unit=", s:rs_unit_name[unit], s:" style=", d:GetActorProperty(tid, APROP_RenderStyle), s:" alpha=", f:GetActorProperty(tid, APROP_Alpha));
+						}
+					}
+				}
+				// Only on a change.
+				if (CheckFlag(tid, "GHOST") != (hide && mine))
+				{
+					if (hide && mine) GiveActorInventory(tid, "RS_CloakOn", 1);
+					else GiveActorInventory(tid, "RS_CloakOff", 1);
+				}
+				if (live && mine)
+				{
+					if (!rs_cloak_tab[1 - team][RS_CK_MET]) RS_Cloak_Announce(team);
+				}
+			}
+		}
+	}
+	for (team = 0; team < 2; team++)
+	{
+		if (RS_Log_On() && (rs_cloak_tab[team][RS_CK_NOW] > 0) != (rs_cloak_tab[team][RS_CK_DET] > 0))
+			Log(s:"RSLOG cloak-detectors team=", s:rs_team_name[team], s:" n=", d:rs_cloak_tab[team][RS_CK_NOW]);
+		rs_cloak_tab[team][RS_CK_DET] = rs_cloak_tab[team][RS_CK_NOW];
+	}
+}
+
+script "RS_Cloak_Main" OPEN
+{
+	while (true)
+	{
+		Delay(RS_CLOAK_TICS);
+		RS_Cloak_Pass();
+	}
+}

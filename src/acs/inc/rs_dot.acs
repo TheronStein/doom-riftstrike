@@ -1,0 +1,116 @@
+// Schedule delayed damage from upgraded attacks and release expired entries.
+
+#define RS_DOT_LOG_CAP   400      // RSLOG dot-end lines per match (test runs; one per burning unit)
+#define RS_DOT_FX_UNITS  6000     // unit TID span (rs_tid_tab rows: RS_SLOTS * RS_TID_SLOT_SPAN)
+#define RS_DOT_FX_POLL   4        // tics between a flame's checks (stacks changed, unit alive)
+#define RS_DOT_FX_SCALE  0.30     // flame scale at one stack (FIRE D: 45 x 78 px -> 14 x 23)
+#define RS_DOT_FX_GROW   0.03     // added per stack beyond the first
+#define RS_DOT_FX_GROWN  5        // stacks beyond the first that still grow it (max scale 0.45)
+
+int rs_dot_logs;
+// RS_Dot_Fx state on whoever draws (a client's own map variables online; unused on a server),
+// per unit TID index: its stacks as last heard (0 = ended), and whether its flame is up.
+int rs_dot_fx_lvl[6000];
+int rs_dot_fx_on[6000];
+int rs_dot_fx_made, rs_dot_fx_gone;   // flames spawned and removed (RSLOG dot-fx: test runs)
+
+// A dot bullet hit something (activator: the bullet). dmg per period, tics a stack lasts.
+script "RS_Dot_Hit" (int dmg, int tics, int period)
+{
+	int me = UniqueTID(), vic = 0, src = 0;
+	Thing_ChangeTID(0, me);
+	if (SetActivator(me, AAPTR_TRACER)) vic = ActivatorTID();
+	if (SetActivator(me, AAPTR_TARGET)) src = ActivatorTID();
+	Thing_ChangeTID(me, 0);
+	int vslot = RS_Tid_Slot(vic), sslot = RS_Tid_Slot(src);
+	if (vslot == RS_NO_SLOT || sslot == RS_NO_SLOT) terminate;
+	if (RS_Slot_Team(vslot) == RS_Slot_Team(sslot)) terminate;   // never a friendly burn
+	if (!(ClassifyActor(vic) & ACTOR_ALIVE)) terminate;
+	GiveActorInventory(vic, "RS_DotStack", 1);
+	TakeActorInventory(vic, "RS_DotSource", 0x7FFFFFFF);
+	GiveActorInventory(vic, "RS_DotSource", src);
+	ACS_NamedExecuteAlways("RS_Dot_Expire", 0, vic, tics);
+	if (!CheckActorInventory(vic, "RS_DotTicking"))
+	{
+		GiveActorInventory(vic, "RS_DotTicking", 1);
+		ACS_NamedExecuteAlways("RS_Dot_Tick", 0, vic, dmg, period);
+	}
+}
+
+// One stack ends after its tics.
+script "RS_Dot_Expire" (int vic, int tics)
+{
+	Delay(tics);
+	TakeActorInventory(vic, "RS_DotStack", 1);
+}
+
+// The victim burns: every period, its stacks x dmg as one hit from the latest shooter.
+// RSLOG dot-end: ticks, damage sent, health it actually lost to the burn, killed or not.
+script "RS_Dot_Tick" (int vic, int dmg, int period)
+{
+	int k, src, hp, ticks = 0, sent = 0, lost = 0, peak = 0, killed = 0;
+	int unit = rs_tid_tab[vic - RS_TID_UNIT_BASE][RS_TD_UNIT];
+	ACS_NamedExecuteAlways("RS_Dot_Fx", 0, vic, RS_Max(1, CheckActorInventory(vic, "RS_DotStack")));
+	while (TRUE)
+	{
+		Delay(period);
+		if (!(ClassifyActor(vic) & ACTOR_ALIVE)) break;
+		k = CheckActorInventory(vic, "RS_DotStack");
+		if (k <= 0) break;
+		ACS_NamedExecuteAlways("RS_Dot_Fx", 0, vic, k);
+		src = CheckActorInventory(vic, "RS_DotSource");
+		if (!src || !SetActivator(src)) SetActivator(0);
+		hp = GetActorProperty(vic, APROP_Health);
+		Thing_Damage2(vic, k * dmg, "Explosive");
+		ticks++;
+		sent += k * dmg;
+		peak = RS_Max(peak, k);
+		if (!(ClassifyActor(vic) & ACTOR_ALIVE)) { lost += hp; killed = 1; break; }
+		lost += hp - GetActorProperty(vic, APROP_Health);
+	}
+	TakeActorInventory(vic, "RS_DotTicking", 1);
+	ACS_NamedExecuteAlways("RS_Dot_Fx", 0, vic, 0);
+	if (RS_Log_On() && rs_dot_logs < RS_DOT_LOG_CAP)
+	{
+		rs_dot_logs++;
+		Log(s:"RSLOG dot-end tid=", d:vic, s:" slot=", d:RS_Tid_Slot(vic), s:" unit=", s:rs_unit_name[unit], s:" ticks=", d:ticks,
+			s:" sent=", d:sent, s:" lost=", d:lost, s:" peak=", d:peak, s:" killed=", d:killed);
+	}
+}
+
+// The burn's flame (client-side; see 4. above). k = the unit's stacks, 0 = its burn ended. The
+// first call for a unit spawns its flame and stays to follow up; later calls only set k. A client
+// joining mid-burn starts the flame on the next period's call. A client-spawned actor is
+// client-side only (p_acs.cpp:4193 DoSpawn), and its temporary TID is dropped in the same tic:
+// the server never hears of it and may hand that TID to one of its own actors later.
+script "RS_Dot_Fx" (int vic, int k) CLIENTSIDE
+{
+	int i = vic - RS_TID_UNIT_BASE, flame, shown = 0;
+	if (i < 0 || i >= RS_DOT_FX_UNITS) terminate;
+	rs_dot_fx_lvl[i] = k;
+	if (k <= 0 || rs_dot_fx_on[i] || !(ClassifyActor(vic) & ACTOR_ALIVE)) terminate;
+	flame = UniqueTID();
+	if (!SpawnForced("RS_DotFlame", GetActorX(vic), GetActorY(vic), GetActorZ(vic), flame, 0)) terminate;
+	SetActivator(flame);
+	Thing_ChangeTID(0, 0);
+	SetPointer(AAPTR_TARGET, vic);   // the flame follows its target (RS_DotFlame)
+	rs_dot_fx_on[i] = 1;
+	rs_dot_fx_made++;
+	while (rs_dot_fx_lvl[i] > 0 && (ClassifyActor(vic) & ACTOR_ALIVE))
+	{
+		if (rs_dot_fx_lvl[i] != shown)
+		{
+			shown = rs_dot_fx_lvl[i];
+			k = RS_DOT_FX_SCALE + RS_DOT_FX_GROW * RS_Min(shown - 1, RS_DOT_FX_GROWN);
+			SetActorProperty(0, APROP_ScaleX, k);
+			SetActorProperty(0, APROP_ScaleY, k);
+		}
+		Delay(RS_DOT_FX_POLL);
+	}
+	Thing_Remove(0);
+	rs_dot_fx_on[i] = 0;
+	rs_dot_fx_gone++;
+	if (RS_Log_On()) Log(s:"RSLOG dot-fx tid=", d:vic, s:" made=", d:rs_dot_fx_made, s:" gone=", d:rs_dot_fx_gone,
+		s:" up=", d:rs_dot_fx_made - rs_dot_fx_gone, s:" actors=", d:ThingCountName("RS_DotFlame", 0),
+		s:" alive=", d:(ClassifyActor(vic) & ACTOR_ALIVE) != 0);
+}

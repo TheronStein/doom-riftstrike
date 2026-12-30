@@ -1,0 +1,73 @@
+// Handle periodic damage boosts, recovery and immobilization.
+
+#define RS_QUAD_EVERY       4            // every 4th formation spawn of a Quake commander is a Quad wave
+#define RS_QZOMBIE_HP       60           // zombie.qc: zombie_pain sets health back to 60 on every hit
+#define RS_QROOT_TICS       4            // how often a rooted unit's fight state is checked
+#define RS_QUAKE_LOG_MAX    60           // mechanic log lines per match (test runs)
+
+int rs_quad_waves[RS_SLOTS];             // formation spawns so far, per slot (Quake commanders only)
+int rs_quake_logs;
+
+// Quad Surge: called once per formation spawn. 1 = this wave's front row gets Quad Damage.
+function int RS_Quake_Surge (int slot)
+{
+	if (rs_slot_cmd[slot] != RS_CMD_CHTHON && rs_slot_cmd[slot] != RS_CMD_SHUB) return 0;
+	rs_quad_waves[slot]++;
+	if (rs_quad_waves[slot] % RS_QUAD_EVERY) return 0;
+	if (RS_Log_On()) Log(s:"RSLOG quad slot=", d:slot, s:" wave=", d:rs_quad_waves[slot]);
+	return 1;
+}
+
+function void RS_Quake_Quad (int tid)
+{
+	if (ClassifyActor(tid) & ACTOR_ALIVE) GiveActorInventory(tid, "RS_QuadGive", 1);
+}
+
+// Zombie (units.toml spawn_script): health back to 60 every tic, so only 60+ damage within
+// one tic kills it, the way QuakeC's reset in zombie_pain and its summed multi-damage do.
+script "RS_Quake_Zombie" (void)
+{
+	while (ClassifyActor(0) & ACTOR_ALIVE)
+	{
+		if (GetActorProperty(0, APROP_Health) < RS_QZOMBIE_HP) SetActorProperty(0, APROP_Health, RS_QZOMBIE_HP);
+		Delay(1);
+	}
+}
+
+script "RS_Quake_Root" (void)
+{
+	int speed = GetActorProperty(0, APROP_Speed), rooted = 0;
+	while (ClassifyActor(0) & ACTOR_ALIVE)
+	{
+		if ((CheckInventory("RS_InFight") > 0) != rooted)
+		{
+			rooted = !rooted;
+			if (rooted)
+			{
+				SetActorProperty(0, APROP_Speed, 0);
+				GiveInventory("RS_QuakeRootArmor", 1);
+			}
+			else
+			{
+				SetActorProperty(0, APROP_Speed, speed);
+				TakeInventory("RS_QuakeRootArmor", 1);
+			}
+			ACS_NamedExecuteAlways("RS_Quake_Log", 0, 4 + !rooted);
+		}
+		Delay(RS_QROOT_TICS);
+	}
+}
+
+// Mechanic log for test runs (called from the Quake actors): 1 hardened_hide, 2 lava_barrage,
+// 3 zombie knockdown, 4 root, 5 unroot.
+script "RS_Quake_Log" (int what)
+{
+	if (!RS_Log_On() || rs_quake_logs >= RS_QUAKE_LOG_MAX) terminate;
+	rs_quake_logs++;
+	str name = "hide";
+	if (what == 2) name = "barrage";
+	else if (what == 3) name = "knockdown";
+	else if (what == 4) name = "root";
+	else if (what == 5) name = "unroot";
+	Log(s:"RSLOG quake-", s:name, s:" tid=", d:ActivatorTID(), s:" hp=", d:GetActorProperty(0, APROP_Health));
+}

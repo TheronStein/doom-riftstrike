@@ -1,0 +1,358 @@
+// Manage power counters, sacrifice costs and combat feedback.
+
+#define RS_MAUL_POLL         7      // tics between a hero's checks
+#define RS_MAUL_COUNT_EVERY  10     // polls between Empower counts (70 tics, 2 s)
+#define RS_MAUL_EMP_RANGE    1024
+#define RS_MAUL_EMP_CAP      10     // points: RS_Empower1 .. RS_Empower10 (+4 % each)
+#define RS_MAUL_GLOW_FROM    5      // points from which he glows (+20 %)
+#define RS_MAUL_GLOW_SCALE   2.4    // the flame's scale at RS_MAUL_GLOW_FROM points (FX13 B: 20 x 35 px)
+#define RS_MAUL_GLOW_GROW    0.2    // added per point above that
+#define RS_MAUL_SAC_RANGE    1024   // as Empower's
+#define RS_MAUL_LEASH_FAR    640    // a golem this far from its Highlord walks back to him ...
+#define RS_MAUL_LEASH_NEAR   384    // ... until it is this near (inside his 384 engage radius)
+#define RS_MAUL_SAC_HEAL     4      // health per gold of the victim's cost
+#define RS_MAUL_SAC_DAMAGE   100000
+#define RS_MAUL_STREAK_STEPS 8      // puffs of the streak, one a tic, victim to hero
+#define RS_MAUL_RITE_POLL    35     // tics between a Blood Disciple's checks
+#define RS_MAUL_RITE_MANA    30     // Blood Rite below this much mana
+#define RS_MAUL_RITE_FULL    100
+#define RS_MAUL_RITE_RANGE   768    // the fodder fires from 768 as the Disciple does, so it stands beside it
+#define RS_MAUL_RITE_CD      1050   // 30 s
+#define RS_MAUL_AUG_PCT      50     // Soul Augmentation: a sacrificed Golem Ghost is worth this much more
+#define RS_MAUL_ABSORB_RANGE 512    // Soul Absorption: an enemy unit dying this near the Highlord ...
+#define RS_MAUL_ABSORB_HEAL  20     // ... heals him this much
+#define RS_MAUL_SLAM_CLUSTER 192    // Earthbreaker: enemy units this near his target count as a crowd ...
+#define RS_MAUL_SLAM_MIN     3      // ... and this many of them start the dash and slam
+#define RS_MAUL_SLAM_REACH   448    // the dash's reach (14 steps of 32): a target farther off is left to the charge
+#define RS_MAUL_LOG_CAP      300    // RSLOG lines per match from this file
+#define RS_MAUL_PROBE_TID    9471   // the test probe's TID while it exists (rs_test_maul bit 4)
+#define RS_MAUL_PROBE_HIT    1000
+
+int rs_maul_logs;
+
+// rs_test_maul (src/CVARINFO): bit 1 = no Empower, bit 2 = no Sacrifice, bit 4 = every Empower
+// count also measures his real damage multiplier, bit 8 = he sacrifices at any health (the
+// order test: one sacrifice a poll).
+function int RS_Maul_LogOn (void)
+{
+	if (!RS_Log_On() || rs_maul_logs >= RS_MAUL_LOG_CAP) return 0;
+	rs_maul_logs++;
+	return 1;
+}
+
+// Empower's count for the hero `me` of `slot`: the tiers of the slot's living units within
+// `range` of him, himself left out.
+function int RS_Maul_Weight (int slot, int me, int range)
+{
+	int base = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN, t, w = 0;
+	int x = GetActorX(me), y = GetActorY(me);
+	for (t = base; t < base + RS_TID_SLOT_SPAN; t++)
+	{
+		if (t == me) continue;
+		if (!(ClassifyActor(t) & ACTOR_ALIVE)) continue;
+		if (VectorLength(GetActorX(t) - x, GetActorY(t) - y) > range * 1.0) continue;
+		w += rs_unit_tab[rs_tid_tab[t - RS_TID_UNIT_BASE][RS_TD_UNIT]][RS_UT_TIER];
+	}
+	return w;
+}
+
+// Either form of the Golem Ghost: the Ghost Skulls upgrade makes new ones Nitrogolem Ghosts.
+function int RS_Maul_IsGolem (int unit)
+{
+	return unit == RS_U_GOLEMGHOST || unit == RS_U_NITROGHOST;
+}
+
+// The leash, once per poll of the Highlord `me` of `slot` (see the top of this file). `escort` is
+// his escort point; `release` 1 (he died) hands every leashed golem its lane goal back.
+function void RS_Maul_Leash (int slot, int me, int escort, int release)
+{
+	int base = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN, t, i, d, lane = rs_slot_goal[slot];
+	int x = GetActorX(me), y = GetActorY(me), ahead;
+	int dir = RS_Team_Dir(RS_Slot_Team(slot)), fighting = CheckActorInventory(me, "RS_InFight") > 0;
+	if (!release) SetActorPosition(escort, x, y, GetActorZ(me), 0);
+	for (t = base; t < base + RS_TID_SLOT_SPAN; t++)
+	{
+		i = t - RS_TID_UNIT_BASE;
+		if (!RS_Maul_IsGolem(rs_tid_tab[i][RS_TD_UNIT])) continue;
+		if (!(ClassifyActor(t) & ACTOR_ALIVE)) continue;
+		d = VectorLength(GetActorX(t) - x, GetActorY(t) - y) >> 16;
+		ahead = (GetActorX(t) - x) * dir > 0;   // farther down the lane than he is
+		if (rs_tid_tab[i][RS_TD_GOAL] == escort)
+		{
+			if (release || d < RS_MAUL_LEASH_NEAR || !fighting || ahead)
+			{
+				rs_tid_tab[i][RS_TD_GOAL] = lane;
+				Thing_SetGoal(t, lane, 0, 0);
+				TakeActorInventory(t, "RS_MaulRecall", 1);
+				if (RS_Maul_LogOn()) Log(s:"RSLOG leash-off tid=", d:t, s:" dist=", d:d, s:" tic=", d:Timer());
+			}
+			else Thing_SetGoal(t, escort, 0, 1);   // again: a fight or a march turned chasegoal off
+		}
+		else if (!release && fighting && !ahead && d > RS_MAUL_LEASH_FAR && !CheckActorInventory(t, "RS_MaulRecall"))
+		{
+			rs_tid_tab[i][RS_TD_GOAL] = escort;   // RS_Ground_Goal re-issues it, so a march heads to him too
+			Thing_SetGoal(t, escort, 0, 1);
+			GiveActorInventory(t, "RS_MaulRecall", 1);
+			if (RS_Maul_LogOn()) Log(s:"RSLOG leash-on tid=", d:t, s:" dist=", d:d, s:" tic=", d:Timer());
+		}
+	}
+}
+
+function int RS_Maul_Victim (int slot, int me, int range, int count)
+{
+	int base = RS_TID_UNIT_BASE + slot * RS_TID_SLOT_SPAN, t, dist;
+	int best = 0, best_dist = 0, n = 0;
+	int x = GetActorX(me), y = GetActorY(me);
+	for (t = base; t < base + RS_TID_SLOT_SPAN; t++)
+	{
+		if (t == me) continue;
+		if (!RS_Maul_IsGolem(rs_tid_tab[t - RS_TID_UNIT_BASE][RS_TD_UNIT])) continue;
+		if (!(ClassifyActor(t) & ACTOR_ALIVE)) continue;
+		dist = VectorLength(GetActorX(t) - x, GetActorY(t) - y) >> 16;
+		if (dist > range) continue;
+		n++;
+		if (best && dist >= best_dist) continue;
+		best = t; best_dist = dist;
+	}
+	if (count) return n;
+	return best;
+}
+
+// The activator (the Highlord, or a Blood Disciple) sacrifices one of its owner's units within
+// `range`: marked RS_Sacrificed (no bounty), killed by the world (the activator is `me` again
+// afterwards), the streak drawn on every client. Returns what the victim is worth in gold: its
+// cost, and RS_MAUL_AUG_PCT % more when it held Soul Augmentation (its unit upgrade's token);
+// 0 when there was no Golem Ghost to take or the victim somehow lived.
+function int RS_Maul_Sacrifice (int slot, int me, int range)
+{
+	int vic = RS_Maul_Victim(slot, me, range, 0), unit, n = 0, worth;
+	if (!vic) return 0;
+	if (RS_Log_On()) n = RS_Maul_Victim(slot, me, range, 1);
+	unit = rs_tid_tab[vic - RS_TID_UNIT_BASE][RS_TD_UNIT];
+	worth = rs_unit_tab[unit][RS_UT_COST];
+	if (CheckActorInventory(vic, "RS_Upg_SoulAugmentation")) worth += worth * RS_MAUL_AUG_PCT / 100;
+	GiveActorInventory(vic, "RS_Sacrificed", 1);
+	ACS_NamedExecuteAlways("RS_Maul_Streak", 0, vic, me);
+	SetActivator(0);
+	Thing_Damage2(vic, RS_MAUL_SAC_DAMAGE, "None");
+	SetActivator(me);
+	if (ClassifyActor(vic) & ACTOR_ALIVE)
+	{
+		TakeActorInventory(vic, "RS_Sacrificed", 1);
+		return 0;
+	}
+	if (RS_Maul_LogOn()) Log(s:"RSLOG sacrifice by=", d:me, s:" slot=", d:slot, s:" victim=", d:vic, s:" unit=", s:rs_unit_name[unit],
+		s:" cost=", d:rs_unit_tab[unit][RS_UT_COST], s:" worth=", d:worth, s:" golems_in_reach=", d:n, s:" dist=", d:VectorLength(GetActorX(vic) - GetActorX(me), GetActorY(vic) - GetActorY(me)) >> 16, s:" tic=", d:Timer());
+	return worth;
+}
+
+// Soul Absorption (the Highlord's unit upgrade; called by RS_Unit_Died, rs_economy.acs): a unit
+// of `dead_slot` died at x, y. Every enemy Highlord holding the upgrade within
+// RS_MAUL_ABSORB_RANGE of it heals RS_MAUL_ABSORB_HEAL. Only slots playing the Maulotaur are
+// walked, so other matches pay eight comparisons a death.
+function void RS_Maul_Absorb (int dead_slot, int x, int y)
+{
+	int s, t, base, hp, full;
+	for (s = 0; s < RS_SLOTS; s++)
+	{
+		if (rs_slot_cmd[s] != RS_CMD_MAULOTAUR) continue;
+		if (RS_Slot_Team(s) == RS_Slot_Team(dead_slot)) continue;
+		base = RS_TID_UNIT_BASE + s * RS_TID_SLOT_SPAN;
+		for (t = base; t < base + RS_TID_SLOT_SPAN; t++)
+		{
+			if (rs_tid_tab[t - RS_TID_UNIT_BASE][RS_TD_UNIT] != RS_U_HIGHLORD) continue;
+			if (!(ClassifyActor(t) & ACTOR_ALIVE)) continue;
+			if (!CheckActorInventory(t, "RS_Upg_SoulAbsorption")) continue;
+			if (VectorLength(GetActorX(t) - x, GetActorY(t) - y) > RS_MAUL_ABSORB_RANGE * 1.0) continue;
+			hp = GetActorProperty(t, APROP_Health);
+			full = GetActorProperty(t, APROP_SpawnHealth);
+			if (hp >= full) continue;
+			SetActorProperty(t, APROP_Health, RS_Min(full, hp + RS_MAUL_ABSORB_HEAL));
+			RS_Heal_Show(t);   // the green heal aura (rs_heroes.acs), as every heal
+			if (RS_Maul_LogOn()) Log(s:"RSLOG soul-absorb tid=", d:t, s:" hp=", d:hp, s:" -> ", d:GetActorProperty(t, APROP_Health));
+		}
+	}
+}
+
+// Test only (rs_test_maul bit 4): what a 1000-damage hit from the activator really deals, per
+// mille, measured on a hidden dummy (RS_MaulProbe) and so through the engine's own damage
+// modifiers: Empower x the research levels. 1000 = nothing changes his damage.
+function int RS_Maul_Probe (void)
+{
+	int hp;
+	if (!SpawnForced("RS_MaulProbe", GetActorX(0), GetActorY(0), GetActorZ(0) + 256.0, RS_MAUL_PROBE_TID, 0)) return -1;
+	hp = GetActorProperty(RS_MAUL_PROBE_TID, APROP_Health);
+	if (GetCVar("rs_test_maul") & 16) GiveActorInventory(RS_MAUL_PROBE_TID, "RS_TargetLock", 1);
+	Thing_Damage2(RS_MAUL_PROBE_TID, RS_MAUL_PROBE_HIT, "Normal");
+	hp -= GetActorProperty(RS_MAUL_PROBE_TID, APROP_Health);
+	Thing_Remove(RS_MAUL_PROBE_TID);
+	return hp;
+}
+
+script "RS_Maul_Hero" (void)
+{
+	int tid = ActivatorTID(), slot = RS_Tid_Slot(tid);
+	int level = 0, points, weight = 0, pass = 0, test, hp, full, cost;
+	int escort = UniqueTID();
+	if (slot == RS_NO_SLOT || CheckInventory("RS_TestNoAura")) terminate;
+	if (!SpawnForced("RS_LaneGoal", GetActorX(0), GetActorY(0), GetActorZ(0), escort, 0)) escort = 0;
+	while (ClassifyActor(0) & ACTOR_ALIVE)
+	{
+		test = GetCVar("rs_test_maul");
+		if (pass % RS_MAUL_COUNT_EVERY == 0 && !(test & 1))
+		{
+			weight = RS_Maul_Weight(slot, tid, RS_MAUL_EMP_RANGE);
+			points = RS_Min(weight, RS_MAUL_EMP_CAP);
+			if (points != level)
+			{
+				if (level) TakeInventory(StrParam(s:"RS_Empower", d:level), 1);
+				if (RS_Maul_LogOn()) Log(s:"RSLOG empower tid=", d:tid, s:" slot=", d:slot, s:" weight=", d:weight,
+					s:" points=", d:points, s:" was=", d:level, s:" bonus_pct=", d:points * 4);
+				level = points;
+			}
+			if (level) GiveInventory(StrParam(s:"RS_Empower", d:level), 1);
+			if (level >= RS_MAUL_GLOW_FROM) ACS_NamedExecuteAlways("RS_Maul_Glow", 0, tid, level);
+			if (test & 4)
+			{
+				if (RS_Maul_LogOn()) Log(s:"RSLOG empower-probe tid=", d:tid, s:" weight=", d:weight, s:" points=", d:level,
+					s:" dealt_per_1000=", d:RS_Maul_Probe());
+			}
+		}
+		full = GetActorProperty(0, APROP_SpawnHealth);
+		cost = 1;
+		while (cost && !(test & 2))
+		{
+			hp = GetActorProperty(0, APROP_Health);
+			if (hp <= 0 || (hp * 2 >= full && !(test & 8))) break;
+			cost = RS_Maul_Sacrifice(slot, tid, RS_MAUL_SAC_RANGE);
+			if (!cost) break;
+			SetActorProperty(0, APROP_Health, RS_Min(full, hp + cost * RS_MAUL_SAC_HEAL));
+			RS_Heal_Show(tid);
+			if (RS_Maul_LogOn()) Log(s:"RSLOG sacrifice-heal tid=", d:tid, s:" hp=", d:hp, s:" -> ", d:GetActorProperty(0, APROP_Health),
+				s:" of ", d:full, s:" cost=", d:cost, s:" tic=", d:Timer());
+			if (test & 8) break;
+		}
+		if (escort) RS_Maul_Leash(slot, tid, escort, 0);
+		pass++;
+		Delay(RS_MAUL_POLL);
+	}
+	if (escort)
+	{
+		RS_Maul_Leash(slot, tid, escort, 1);
+		Thing_Remove(escort);
+	}
+}
+
+// Empower's glow, on every client (and here offline): one flame that follows the hero for two
+// seconds (RS_MaulGlow ends by itself), bigger with more points. The server sends one of these
+// per count while he is at +20 % or more.
+script "RS_Maul_Glow" (int hero, int points) CLIENTSIDE
+{
+	int glow, scale;
+	if (!(ClassifyActor(hero) & ACTOR_ALIVE)) terminate;
+	glow = UniqueTID();
+	if (!SpawnForced("RS_MaulGlow", GetActorX(hero), GetActorY(hero), GetActorZ(hero), glow, 0)) terminate;
+	SetActivator(glow);
+	Thing_ChangeTID(0, 0);
+	SetPointer(AAPTR_TARGET, hero);   // the flame follows its target (RS_MaulGlow)
+	scale = RS_MAUL_GLOW_SCALE + RS_MAUL_GLOW_GROW * (points - RS_MAUL_GLOW_FROM);
+	SetActorProperty(0, APROP_ScaleX, scale);
+	SetActorProperty(0, APROP_ScaleY, scale);
+}
+
+// A sacrifice's streak, on every client (and here offline): RS_MAUL_STREAK_STEPS red puffs, one
+// a tic, from where the victim stood to where the taker stands now.
+script "RS_Maul_Streak" (int vic, int taker) CLIENTSIDE
+{
+	int x = GetActorX(vic), y = GetActorY(vic), z = GetActorZ(vic) + 32.0, k, tx, ty, tz;
+	for (k = 1; k <= RS_MAUL_STREAK_STEPS; k++)
+	{
+		tx = GetActorX(taker); ty = GetActorY(taker); tz = GetActorZ(taker) + 40.0;
+		SpawnForced("RS_MaulStreak", x + (tx - x) / RS_MAUL_STREAK_STEPS * k, y + (ty - y) / RS_MAUL_STREAK_STEPS * k,
+			z + (tz - z) / RS_MAUL_STREAK_STEPS * k, 0, 0);
+		Delay(1);
+	}
+}
+
+// Blood Rite: the Blood Disciple's spawn script (units.toml spawn_script).
+script "RS_Maul_Rite" (void)
+{
+	int tid = ActivatorTID(), slot = RS_Tid_Slot(tid), cd = 0, cost, mana, hp;
+	if (slot == RS_NO_SLOT) terminate;
+	while (ClassifyActor(0) & ACTOR_ALIVE)
+	{
+		Delay(RS_MAUL_RITE_POLL);
+		if (cd > 0) { cd -= RS_MAUL_RITE_POLL; continue; }
+		if (!CheckInventory("RS_Res_MindBlast") || !CheckInventory("RS_InFight")) continue;
+		mana = CheckInventory("RS_Mana");
+		if (mana >= RS_MAUL_RITE_MANA) continue;
+		cost = RS_Maul_Sacrifice(slot, tid, RS_MAUL_RITE_RANGE);
+		if (!cost) continue;
+		cd = RS_MAUL_RITE_CD;
+		GiveInventory("RS_Mana", RS_MAUL_RITE_FULL - mana);
+		if (CheckInventory("RS_Upg_PowerOverwhelming")) GiveInventory("RS_MaulPower", 1);
+		// Soul Augmentation: what the Golem Ghost was worth above its cost heals the Disciple.
+		hp = GetActorProperty(0, APROP_Health);
+		cost -= rs_unit_tab[RS_U_GOLEMGHOST][RS_UT_COST];
+		if (cost > 0) SetActorProperty(0, APROP_Health, RS_Min(GetActorProperty(0, APROP_SpawnHealth), hp + cost * RS_MAUL_SAC_HEAL));
+		if (GetActorProperty(0, APROP_Health) > hp) RS_Heal_Show(tid);
+		if (RS_Maul_LogOn()) Log(s:"RSLOG blood-rite tid=", d:tid, s:" mana=", d:mana, s:" -> ", d:CheckInventory("RS_Mana"),
+			s:" power=", d:CheckInventory("RS_MaulPower"), s:" hp=", d:hp, s:" -> ", d:GetActorProperty(0, APROP_Health));
+	}
+}
+
+script "RS_Maul_Blast" (void)
+{
+	if (RS_Maul_LogOn()) Log(s:"RSLOG mind-blast tid=", d:ActivatorTID(), s:" mana=", d:CheckInventory("RS_Mana"),
+		s:" power=", d:CheckInventory("RS_MaulPower"), s:" damage=", d:150 + 150 * CheckInventory("RS_MaulPower") / 4);
+}
+
+script "RS_Maul_Up" (int what)
+{
+	str name = "destruction-wave";
+	if (what == 2) name = "phase-blink";
+	else if (what == 3) name = "phase-strike";
+	else if (what == 4) name = "fusion-mortars";
+	else if (what == 5) name = "matter-dispersion";
+	else if (what == 6) name = "phase-out";
+	else if (what == 7) name = "charge";
+	else if (what == 8) name = "charge-end";
+	else if (what == 9) name = "slam";
+	if (RS_Maul_LogOn()) Log(s:"RSLOG maul-up what=", s:name, s:" tid=", d:ActivatorTID(), s:" tic=", d:Timer());
+}
+
+script "RS_Maul_SlamCheck" (void)
+{
+	int me = ActivatorTID(), slot = RS_Tid_Slot(me);
+	if (slot == RS_NO_SLOT) terminate;
+	int hx = GetActorX(0), hy = GetActorY(0);
+	if (!SetActivator(0, AAPTR_TARGET)) terminate;
+	if (!(ClassifyActor(0) & ACTOR_ALIVE)) terminate;
+	int tx = GetActorX(0), ty = GetActorY(0);
+	if (VectorLength(tx - hx, ty - hy) >> 16 > RS_MAUL_SLAM_REACH) terminate;
+	int lo = RS_TID_UNIT_BASE + (1 - RS_Slot_Team(slot)) * RS_SLOTS_PER_TEAM * RS_TID_SLOT_SPAN;
+	int hi = lo + RS_SLOTS_PER_TEAM * RS_TID_SLOT_SPAN, n = 0;
+	for (int tid = lo; tid < hi && n < RS_MAUL_SLAM_MIN; tid++)
+	{
+		if (!(ClassifyActor(tid) & ACTOR_ALIVE)) continue;
+		if (VectorLength(GetActorX(tid) - tx, GetActorY(tid) - ty) >> 16 <= RS_MAUL_SLAM_CLUSTER) n++;
+	}
+	if (n < RS_MAUL_SLAM_MIN) terminate;
+	GiveActorInventory(me, "RS_MaulSlamGo", 1);
+	if (RS_Maul_LogOn()) Log(s:"RSLOG maul-slam-go tid=", d:me, s:" dist=", d:VectorLength(tx - hx, ty - hy) >> 16, s:" tic=", d:Timer());
+}
+
+// Target Lock: run by the Nitrogolem Ghost's skull when it hits an actor (RS_MaulLockSkull's
+// XDeath / Crash; its tracer is what it hit, +HITTRACER).
+script "RS_Maul_Lock" (void)
+{
+	if (!SetActivator(0, AAPTR_TRACER)) terminate;
+	if (RS_Tid_Slot(ActivatorTID()) == RS_NO_SLOT || !(ClassifyActor(0) & ACTOR_ALIVE)) terminate;
+	// Nested: ACC's && evaluates both sides, and RS_Maul_LogOn counts a line each call.
+	if (!CheckInventory("RS_TargetLock"))
+	{
+		if (RS_Maul_LogOn()) Log(s:"RSLOG target-lock tid=", d:ActivatorTID(), s:" unit=",
+			s:rs_unit_name[rs_tid_tab[ActivatorTID() - RS_TID_UNIT_BASE][RS_TD_UNIT]]);
+	}
+	GiveInventory("RS_TargetLock", 1);
+}
