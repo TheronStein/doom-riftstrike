@@ -1,0 +1,58 @@
+// Server settings. AI seats fill vacant positions on each side.
+
+server int rs_red_players = 1;              // players (owner slots) on Red, 1-3; empty seats are AI
+server int rs_blue_players = 1;             // players on Blue, 1-3 (1v3, 2v3 ... 3v3)
+server int rs_ai_skill = 1;                 // AI commanders: 0 easy, 1 normal, 2 hard (no gold bonus at any level)
+server noarchive int rs_wave_time = 20;
+server int rs_first_wave = 20;              // seconds before the first wave (minimum 5)
+server int rs_setup = 1;                   // 1: the first player in sets the match up (MATCH SETUP page) before wave 1
+server string rs_host = "";                // MATCH SETUP goes to the player of this name (case ignored); "" = the first seated player in. rs_setup 0 starts without the page
+server bool rs_commanders_allowdoom = true;      // Cyberdemon, Spider Mastermind, Vassago, Phobos
+server bool rs_commanders_allowduke = true;      // Cycloid Emperor, Alien Queen
+server bool rs_commanders_allowheretic = true;   // D'Sparil, The Maulotaur
+server bool rs_commanders_allowhexen = true;     // Korax, The Heresiarch
+server bool rs_commanders_allowchex = true;      // Lord Snotfolus, The Flembrane
+server bool rs_commanders_allowstrife = true;    // The Programmer, The Entity, Macil
+server bool rs_commanders_allowquake = true;     // Chthon, Shub-Niggurath
+server int rs_time_limit = 30;
+server int rs_corpse_time = 20;            // seconds before a corpse is removed (minimum 1)
+server noarchive int rs_log = 0;
+server noarchive int rs_test_hud = 0;
+server noarchive int rs_cmd_red = -1;      // commander index for every Red slot (-1 = default alternation, -2 = random per seat)
+server noarchive int rs_cmd_blue = -1;     // commander index for every Blue slot (-1 = default alternation, -2 = random per seat)
+server noarchive int rs_duel_a = 0;       // test scene 23: unit index of the Red army (cost-equal duel)
+server noarchive int rs_duel_b = 0;       // test scene 23: unit index of the Blue army
+server noarchive int rs_test_sel = 0;
+server noarchive int rs_test_cam_back = 0;  // test scene 23: the casting unit's camera stands this far south of it (0 = 176)
+server noarchive int rs_test_cam_unit = 0;  // test scene 23: unit index + 1 whose units the camera follows through spawn, fight and death (0 = off)
+server noarchive int rs_duel_gold = 600;  // test scene 23: gold worth of each side's unit (900: one Cycloid Emperor or Cyberdemon a side)
+server noarchive int rs_duel_gold_red = 0;  // test scene 23: Red's gold instead (0: rs_duel_gold), e.g. 525 + a 75 g upgrade vs 600
+server noarchive int rs_lob_range = 0;   // test scene 23: > 0 measures lobs instead of a duel: rs_duel_a shooters, rs_duel_b targets this far east (rs_lob.acs)
+server noarchive int rs_lob_move = 0;    // test scene 23 lob mode: the targets strafe north / south at this speed (units per tic)
+server noarchive int rs_duel_lead = -1;   // test scene 23: unit index of a leader each side adds (Blue's has no aura: Macil's Front Command); -1 none
+server noarchive int rs_spectate = 0;     // 1 = join as a spectator (every seat is AI); 2 = only pre-select MATCH SETUP's Spectate toggle
+server noarchive int rs_cheer_mask = 0;   // set by the game: the active owner slots (bit n = slot n), which every client shows cheerleaders for (src/acs/inc/rs_cheer.acs)
+server noarchive int rs_building_pct = 100;
+server noarchive int rs_test_unitup = 0;   // test scene 23: unit upgrade index + 1 that Red's side owns
+server noarchive int rs_test_research = 0; // test scene 23: 1 = Red's side has every ability researched
+server noarchive int rs_test_research_blue = 0; // test scene 23: 1 = Blue's side has every ability researched
+server noarchive int rs_test_unitup_blue = 0; // test scene 23: like rs_test_unitup, for Blue. Both: 999 = every non-variant upgrade of that side's unit
+server noarchive int rs_test_up_red = 0;    // test scene 23: Red's research levels, one digit per upgrade kind, last digit = kind 0 (Melee Weapons): 1000 = Ground Armor 1
+server noarchive int rs_test_up_blue = 0;   // test scene 23: Blue's research levels (same digits)
+server noarchive int rs_test_final_secs = 0; // > 0: the time limit in seconds instead of rs_time_limit (tests)
+server noarchive int rs_test_start_gold = 0; // > 0: every seat starts with this much gold instead of RS_START_GOLD (tests: full boards)
+server noarchive int rs_ai_doctrine_red = 0;  // AI strategy of Red's AI seats: tools/ai-strategies.toml index (0 balanced, 1 rush, 2 greedy, 3 air, 4 mass, 5 boss, 6 allin); MATCH SETUP's STRATEGY column overrides per seat
+server noarchive int rs_ai_doctrine_blue = 0; // the same for Blue
+server noarchive int rs_ai_order_red = 0;     // scripted build order of Red's AI seats: tools/build-orders.toml index + 1, 0 = none (wins over the doctrine until its last wave)
+server noarchive int rs_ai_order_blue = 0;    // the same for Blue
+server noarchive int rs_dev_selfplay = 0;
+server noarchive int rs_test_setup_game = -1; // scenes 20 / 21: one scripted click on this game's chip of MATCH SETUP's GAMES row (-1 = none)
+server noarchive int rs_test_setup_you = 0; // scenes 20 / 21: this many scripted clicks on MATCH SETUP's "You:" row (1 = play both teams, 2 = spectate)
+server noarchive int rs_test_selfplay = 0;
+server noarchive int rs_test_stun = 0;      // > 0: Burrow Charge stuns this many tics instead of rs_stun.acs RS_STUN_TICS (duel tuning)
+server noarchive int rs_test_stun_massive = 0; // > 0: Massive units are stunned (this - 1) % of it instead of RS_STUN_MASSIVE_PCT (1 = immune)
+server noarchive int rs_duel_hero = 0;    // test scene 23: unit index + 1 of a hero Red alone adds in its second row (the Maulotaur Highlord with an army); 0 none
+server noarchive int rs_test_maul = 0;    // the Maulotaur Highlord (rs_maul.acs): bit 1 = no Empower, bit 2 = no Sacrifice, bit 4 = log his measured damage multiplier every count, bit 8 = Sacrifice at any health, bit 16 = the bit-4 probe holds Target Lock's mark
+server noarchive int rs_siege_gold = 600;  // test scene 30: gold worth of unit rs_duel_a that Red sends at the full-health Blue base
+server noarchive int rs_spawn_watch = 0;   // > 0: log every unit that neither moved nor attacked this many seconds after it spawned (RSLOG spawn-stuck)
+server noarchive int rs_test_net = 0;

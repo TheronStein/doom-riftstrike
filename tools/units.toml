@@ -1,0 +1,2816 @@
+# Unit rules, commander rosters, research, bounty rates and team tints.
+# Table order sets stable IDs. Keep each record keyed, including unpurchasable summons.
+
+[economy]
+bounty_pct = 10   # kill bounty: % of the dead unit's cost (rounded up), shown as a "+N" popup
+
+[tint]
+bar = ["80:111"]
+
+[types]
+# Machines and spirits: no flesh to heal.
+not_biological = ["drone", "recon", "tank", "sentinel", "stalker", "reaver", "crusader", "inquisitor",
+                  "lasertank", "secdrone", "alienspectre", "macilspectre", "reiver", "subentity", "terminator", "sentrygun"]
+# Machines, and cyborgs (flesh with machine parts, both Biological and Mechanical).
+mechanical = ["drone", "recon", "tank", "sentinel", "stalker", "reaver", "crusader", "inquisitor",
+              "lasertank", "secdrone", "mindweaver",
+              "cyberdemon", "annihilator", "tyrant", "mastermind", "arachnotron", "revenant", "assaultcmdr",
+              "battlelord", "overlord", "cycloid", "templar", "bishop", "programmer", "loremaster", "terminator", "sentrygun"]
+# Spellcasters, psychics and spirits.
+psionic = ["archvile", "mindweaver", "octabrain", "disciple", "ironlich", "dsparil", "dsparilrider", "alienspectre",
+           "macilspectre", "loremaster", "entity", "subentity", "vore", "shub", "reiver", "darkbishop",
+           "traductus", "menelkir", "korax", "heresiarch", "blooddisciple", "wrathlich"]
+# Named characters: heroes and bosses with a name of their own.
+heroic = ["dsparil", "dsparilrider", "snotfolus", "flembrane", "bishop", "loremaster", "programmer",
+          "entity", "subentity", "chthon", "shub", "zedek", "traductus", "menelkir", "korax",
+          "heresiarch", "macil", "macilspectre", "vassago", "highlord"]
+
+[games]
+doom = "Doom"
+duke = "Duke Nukem 3D"
+heretic = "Heretic"
+chex = "Chex Quest"
+strife = "Strife"
+quake = "Quake"
+hexen = "Hexen"
+
+[commander.cyber]
+name = "Cyberdemon"
+race = "doom"
+icon = "cyberdemon"
+role = "Brute force: slow, armored heavies and rockets, weak early and crushing late."
+
+[commander.spider]
+name = "Spider Mastermind"
+race = "doom"
+icon = "mastermind"
+role = "War machines and hitscan fire: zombies, Demons, plasma spiders and the Arch-vile."
+
+[commander.emperor]
+name = "Cycloid Emperor"
+race = "duke"
+icon = "cycloid"
+role = "Heavy tech: Pig Cops that morph into Recon Bikes and Riot Tanks, drones and Battlelords."
+
+[commander.queen]
+name = "Alien Queen"
+race = "duke"
+icon = "queen"
+role = "The hive swarm: cheap Troopers and Slimers in numbers, with flyers above them."
+
+[commander.dsparil]
+name = "D'Sparil"
+race = "heretic"
+icon = "dsparil"
+role = "The whole Heretic bestiary, from Golems and Gargoyles to casters, flyers and the Iron Lich."
+
+[commander.snotfolus]
+name = "Lord Snotfolus"
+race = "chex"
+icon = "snotfolus"
+role = "The endless swarm: cheap Flemoids that rush in to melee and win by numbers."
+
+[commander.flembrane]
+name = "The Flembrane"
+race = "chex"
+icon = "flembrane"
+role = "The wall: a small Flemoid roster that builds up to two Massive bosses."
+
+[commander.programmer]
+name = "The Programmer"
+race = "strife"
+icon = "programmer"
+role = "The Order's ranged line: Acolytes, Stalkers, Templars and Bishops behind Reavers."
+
+[commander.entity]
+name = "The Entity"
+race = "strife"
+icon = "entity"
+role = "The Order's heavy robots and the faithful: Crusaders, Inquisitors, Sentinels and the Loremaster."
+
+[commander.chthon]
+name = "Chthon"
+race = "quake"
+icon = "chthon"
+role = "The slipgate army: Grunts, Enforcers, Knights and Ogres under a lava god."
+passive = "Quad Surge: every 4th time your army spawns, its front row has Quad Damage for 10 s."
+
+[commander.shub]
+name = "Shub-Niggurath"
+race = "quake"
+icon = "shub"
+role = "The eldritch brood: Zombies, Spawn, Fiends, Vores and Scrags."
+passive = "Quad Surge: every 4th time your army spawns, its front row has Quad Damage for 10 s."
+
+[commander.korax]
+name = "Korax"
+race = "hexen"
+icon = "korax"
+role = "The Legion: Ettins, Centaurs, Chaos Serpents and the Death Wyvern."
+passive = "Elemental Arsenal: fire shots burn for 3 damage a second and ice shots slow by 30%, both for 3 s."
+
+[commander.heresiarch]
+name = "The Heresiarch"
+race = "hexen"
+icon = "heresiarch"
+role = "Sorcery: casters, flyers and the three Fallen Heroes."
+passive = "Elemental Arsenal: fire shots burn for 3 damage a second and ice shots slow by 30%, both for 3 s."
+
+[commander.macil]
+name = "Macil"
+race = "strife"
+icon = "macil"
+role = "The Front: massed cheap infantry and a shield line, with flame and grenades at tier 2."
+passive = "Scavengers: kills pay {bounty_pct}% of the victim's cost, not {base_bounty_pct}%."
+bounty_pct = 15
+
+[unit.zombieman]
+base = "ZombieMan"
+name = "Zombieman"
+race = "doom"
+tier = 1
+cost = 25
+cells = 1
+attr = "Light"
+tint = ["128:151"]
+avail = "spider"
+
+[unit.shotgunguy]
+base = "ShotgunGuy"
+name = "Shotgun Guy"
+race = "doom"
+tier = 1
+cost = 40
+cells = 1
+attr = "Light"
+tint = ["96:111"]
+avail = "cyber"
+
+[unit.imp]
+base = "DoomImp"
+name = "Imp"
+race = "doom"
+tier = 1
+cost = 50
+cells = 1
+attr = "Light"
+tint = "full"
+avail = "cyber"
+
+[unit.demon]
+base = "Demon"
+name = "Demon"
+counters = ["drone"]
+race = "doom"
+tier = 1
+cost = 90
+cells = 1
+attr = "Armored"
+tint = "full"
+avail = ["spider", "vassago"]
+front = true
+ability = "burrow_charge"
+charge_speed = 16
+
+[unit.spectre]
+cloak = true
+base = "Spectre"
+name = "Spectre"
+variant_of = "demon"
+race = "doom"
+tier = 1
+cost = 110
+cells = 1
+attr = "Armored"
+tint = ["36:47", "80:111"]
+avail = ["spider", "vassago"]
+front = true
+ability = "burrow_charge"
+charge_speed = 16   # as the Demon
+
+[unit.chaingunner]
+base = "ChaingunGuy"
+name = "Chaingunner"
+race = "doom"
+tier = 1
+cost = 100
+cells = 1
+attr = "Light"
+tint = ["16:47"]
+avail = "spider"
+
+[unit.lostsoul]
+base = "RS_DoomLostSoul"
+name = "Lost Soul"
+counters = ["drone"]
+race = "doom"
+tier = 1
+cost = 60
+cells = 1
+attr = "Light"
+tint = ["168:191"]
+air = true
+avail = "cyber"
+front = true
+
+[unit.cacodemon]
+detector = true
+base = "Cacodemon"
+name = "Cacodemon"
+counters = ["drone"]
+race = "doom"
+tier = 2
+cost = 210
+cells = 1
+attr = "Armored"
+tint = ["168:191"]            # the red body; horns, teeth and the pink mouth keep their colours
+air = true
+avail = "cyber"
+
+[unit.hellknight]
+base = "HellKnight"
+name = "Hell Knight"
+race = "doom"
+tier = 2
+cost = 230
+cells = 1
+attr = "Armored"
+tint = ["64:79"]
+avail = "spider"
+front = true
+
+[unit.revenant]
+base = "Revenant"
+name = "Revenant"
+race = "doom"
+tier = 2
+cost = 260
+cells = 1
+attr = "Armored"
+tint = ["80:111"]
+avail = "spider"
+engage = 896
+
+[unit.mancubus]
+base = "Fatso"
+name = "Mancubus"
+race = "doom"
+tier = 2
+cost = 290
+cells = 1
+attr = "Armored"
+tint = ["80:111"]
+avail = "cyber"
+engage = 1024
+
+[unit.arachnotron]
+detector = true
+base = "Arachnotron"
+name = "Arachnotron"
+race = "doom"
+tier = 2
+cost = 290
+cells = 1
+attr = "Armored"
+tint = ["80:111"]
+avail = "spider"
+engage = 896
+ability = "blink"
+
+[unit.baron]
+base = "BaronOfHell"
+name = "Baron of Hell"
+race = "doom"
+tier = 3
+cost = 400
+cells = 1
+attr = "Armored"
+tint = ["64:79"]
+avail = "cyber"
+front = true
+
+[unit.painelemental]
+base = "RS_DoomPainElemental"
+name = "Pain Elemental"
+race = "doom"
+tier = 3
+cost = 300
+cells = 1
+attr = "Armored"
+tint = ["64:79"]
+air = true
+avail = "cyber"
+brood = "lostsoul"
+brood_cap = 0
+
+[unit.archvile]
+base = "Archvile"
+name = "Arch-vile"
+race = "doom"
+tier = 3
+cost = 500
+cells = 1
+attr = "Armored"
+tint = ["1:2", "13:15", "128:143"]
+avail = "spider"
+fire_range_up = ["infernal_reach", 1152]   # the engine caps its attack at 896 (MaxTargetRange)
+
+[unit.cyberdemon]
+base = "Cyberdemon"
+name = "Cyberdemon"
+race = "doom"
+tier = 3
+cost = 900
+cells = 1
+attr = "Massive"
+tint = ["80:111"]
+avail = "cyber"
+engage = 1024
+
+[unit.mastermind]
+base = "SpiderMastermind"
+name = "Spider Mastermind"
+race = "doom"
+tier = 3
+cost = 850
+cells = 1
+attr = "Massive"
+tint = ["80:111"]
+avail = "spider"
+engage = 896
+
+[unit.trooper]
+base = "RS_DukeTrooper"
+gib = true
+tint = ["80:111"]
+name = "Assault Trooper"
+race = "duke"
+tier = 1
+cost = 30
+cells = 1
+attr = "Light"
+avail = "queen"
+ability = "overcharge"
+
+[unit.firefly]
+base = "RS_DukeFirefly"
+explosive = true
+tint = ["80:111"]
+name = "Firefly Trooper"
+counters = ["drone"]
+race = "duke"
+tier = 1
+cost = 50
+hp = 120
+cells = 1
+attr = "Light"
+avail = "queen"
+
+# Battlelord Sentry HP (BOSS1PALSTRENGTH 1000): the 4500-HP Battlelord would be a tier-5 unit.
+[unit.jettrooper]
+base = "RS_DukeJetTrooper"
+gib = true
+tint = ["80:111"]
+name = "Jetpack Trooper"
+variant_of = "trooper"
+race = "duke"
+tier = 1
+cost = 45
+cells = 1
+attr = "Light"
+air = true
+avail = "queen"
+ability = "overcharge"
+
+[unit.pigcop]
+base = "RS_DukePigCop"
+tint = ["80:111"]
+name = "Pig Cop"
+race = "duke"
+tier = 1
+cost = 70
+cells = 1
+attr = "Armored"
+avail = "emperor"
+front = true
+
+[unit.slimer]
+base = "RS_DukeSlimer"
+tint = "full"
+name = "Protozoid Slimer"
+race = "duke"
+tier = 1
+cost = 30
+cells = 1
+attr = "Light"
+avail = "queen"
+front = true
+frenzy = false   # its one attack is the latch (it holds on and drains), not a repeated swing
+
+[unit.drone]
+base = "RS_DukeDrone"
+explosive = true
+tint = ["80:111"]
+name = "Sentry Drone"
+race = "duke"
+tier = 1
+cost = 80
+cells = 1
+attr = "Light"
+air = true
+avail = "emperor"
+front = true
+ability = "lunge"
+
+[unit.enforcer]
+base = "RS_DukeEnforcer"
+tint = ["80:111"]
+name = "Assault Enforcer"
+race = "duke"
+tier = 2
+cost = 100
+cells = 1
+attr = "Armored"
+avail = "emperor"
+
+[unit.recon]
+detector = true
+base = "RS_DukeRecon"
+tint = ["80:111"]
+name = "Recon Patrol Vehicle"
+rise = "pigcop"
+variant_of = "pigcop"
+race = "duke"
+tier = 2
+cost = 95
+cells = 1
+attr = "Light"
+air = true
+avail = "emperor"
+
+# Riot Tank (TANK, TANKSTRENGTH 500): the ground ride of the Pig Cop (Riot Tank upgrade, the
+# Recon Bike's alternative). Destroyed, the Pig Cop climbs out (rise).
+[unit.tank]
+base = "RS_DukeTank"
+explosive = true
+tint = ["80:111"]
+name = "Riot Tank"
+rise = "pigcop"
+variant_of = "pigcop"
+race = "duke"
+tier = 2
+cost = 170
+cells = 1
+attr = "Armored"
+avail = "emperor"
+front = true
+engage = 1024   # pistol range 1024; aimed mortar lobs beyond, Siege Mortar at enemies out to 1600 (rs_lob.acs)
+ability = "siege_mortar"
+siege = "RSTK C"
+
+[unit.captain]
+base = "RS_DukeCaptain"
+gib = true
+tint = ["80:111"]
+name = "Assault Captain"
+variant_of = "trooper"
+race = "duke"
+tier = 2
+cost = 60
+cells = 1
+attr = "Light"
+avail = "queen"
+ability = "overcharge"
+
+[unit.octabrain]
+detector = true
+base = "RS_DukeOctabrain"
+tint = ["128:143"]
+name = "Octabrain"
+race = "duke"
+tier = 2
+cost = 110
+cells = 1
+attr = "Armored"
+air = true
+avail = "queen"
+
+[unit.assaultcmdr]
+base = "RS_DukeCommander"
+tint = ["80:111"]
+name = "Assault Commander"
+race = "duke"
+tier = 2
+cost = 260
+cells = 1
+attr = "Armored"
+avail = "emperor"
+engage = 896
+
+[unit.protector]
+base = "RS_DukeProtector"
+tint = "full"
+name = "Protector Drone"
+race = "duke"
+tier = 2
+cost = 200
+cells = 1
+attr = "Armored"
+avail = "queen"
+front = true
+
+[unit.battlelord]
+base = "RS_DukeBattlelord"
+tint = ["80:111"]
+name = "Battlelord"
+race = "duke"
+tier = 3
+cost = 450
+cells = 1
+attr = "Armored"
+avail = "emperor"
+front = true
+engage = 896
+
+[unit.overlord]
+base = "RS_DukeOverlord"
+tint = ["80:111"]
+name = "Overlord"
+hp = 1200
+race = "duke"
+tier = 3
+cost = 800
+cells = 1
+attr = "Massive"
+avail = "queen"
+engage = 1024
+
+[unit.cycloid]
+base = "RS_DukeCycloid"
+tint = ["80:111"]
+name = "Cycloid Emperor"
+race = "duke"
+tier = 3
+cost = 900
+cells = 1
+attr = "Massive"
+avail = "emperor"
+engage = 896
+ability = "missile_barrage"   # Shoulder Missiles (200 g): ~3 s of homing Devastators, 15-s cooldown
+look = { token = "RS_Res_MissileBarrage", sprites = { DB2W = "RSCW", DB2S = "RSCS", DB2D = "RSCP" } }
+
+[unit.queen]
+base = "RS_DukeQueen"
+tint = "full"
+name = "Alien Queen"
+race = "duke"
+tier = 3
+cost = 800
+cells = 1
+attr = "Massive"
+avail = "queen"
+engage = 768
+brood = "slimer"
+
+[unit.gargoyle]
+base = "HereticImp"
+tint = "full"
+name = "Gargoyle"
+race = "heretic"
+tier = 1
+cost = 35
+cells = 1
+attr = "Light"
+air = true
+avail = "dsparil"
+front = true
+
+[unit.golem]
+base = "Mummy"
+gib = true
+corpse_gib = true           # its downed body gibs after 40 damage (10 Explosive)
+tint = "full"
+name = "Golem"
+race = "heretic"
+tier = 1
+cost = 45
+cells = 1
+attr = "Light"
+avail = "dsparil"
+front = true
+
+[unit.firegargoyle]
+base = "HereticImpLeader"
+tint = ["182:187"]          # the body, and the wing backs (same art as the Gargoyle, which tints its wing fronts)
+name = "Fire Gargoyle"
+variant_of = "gargoyle"
+race = "heretic"
+tier = 1
+cost = 45
+cells = 1
+attr = "Light"
+air = true
+avail = "dsparil"
+
+[unit.nitrogolem]
+base = "MummyLeader"
+gib = true
+corpse_gib = true           # its downed body gibs after 50 damage (13 Explosive)
+tint = ["144:146"]          # the light wraps (same art as the Golem, whose shading is tinted)
+name = "Nitrogolem"
+variant_of = "golem"
+race = "heretic"
+tier = 1
+cost = 75
+cells = 1
+attr = "Light"
+avail = "dsparil"
+
+[unit.warrior]
+base = "Knight"
+tint = ["96:111"]           # helmet, pauldrons, breastplate, greaves
+name = "Undead Warrior"
+race = "heretic"
+tier = 2
+cost = 100
+cells = 1
+attr = "Armored"
+avail = "dsparil"
+front = true
+
+[unit.sabreclaw]
+base = "Clink"
+gib = true
+tint = ["96:111"]           # the axe-claws and metal bands
+name = "Sabreclaw"
+race = "heretic"
+tier = 2
+cost = 80
+cells = 1
+attr = "Light"
+avail = "dsparil"
+front = true
+
+[unit.disciple]
+detector = true
+base = "Wizard"
+gib = true
+tint = ["160:191", "208:239"]   # red collar and orange trim; the black robe stays
+name = "Disciple of D'Sparil"
+race = "heretic"
+tier = 2
+cost = 150
+cells = 1
+attr = "Light"
+air = true
+avail = "dsparil"
+
+[unit.weredragon]
+base = "Beast"
+tint = "full"
+name = "Weredragon"
+race = "heretic"
+tier = 3
+cost = 170
+cells = 1
+attr = "Armored"
+avail = "dsparil"
+
+[unit.ophidian]
+base = "Snake"
+tint = ["96:111"]           # shoulder armour and trident
+name = "Ophidian"
+race = "heretic"
+tier = 2
+cost = 170
+cells = 1
+attr = "Armored"
+avail = "dsparil"
+
+[unit.warlord]
+base = "RS_HereticWarlord"
+tint = ["32:47", "176:191"] # the cape (the Undead Warrior tints its armour instead)
+name = "Undead Warlord"
+variant_of = "warrior"
+race = "heretic"
+tier = 3
+cost = 380
+cells = 1
+attr = "Armored"
+avail = "dsparil"
+front = true
+
+[unit.ironlich]
+base = "Ironlich"
+tint = ["144:167"]          # the gold crown and horn bands
+name = "Iron Lich"
+race = "heretic"
+tier = 3
+cost = 350
+cells = 1
+attr = "Armored"
+avail = "dsparil"
+engage = 896
+
+# Two phases: the Chaos Serpent dies and D'Sparil rises from it (rise), as in the game.
+[unit.dsparil]
+base = "RS_HereticDsparil"
+tint = ["16:47", "168:191"]   # D'Sparil's red robe (and the serpent's mouth, same reds); the serpent stays green
+name = "D'Sparil"
+race = "heretic"
+tier = 3
+cost = 900
+cells = 1
+attr = "Massive"
+avail = "dsparil"
+engage = 896
+rise = "dsparilrider"
+
+# Phase 2: never bought (avail = []), only risen from the serpent. HP 1500, not the game's
+# 3500: with the serpent's 2000 the pair is a Cyberdemon's 3500-4000. Summons Disciples.
+[unit.dsparilrider]
+base = "RS_HereticDsparilRider"
+tint = ["16:47", "168:191"]   # the whole red robe; the gold staff and dark trim stay
+name = "D'Sparil (risen)"
+race = "heretic"
+tier = 3
+cost = 450
+cells = 1
+attr = "Massive"
+avail = []
+hp = 1500
+engage = 896
+brood = "disciple"
+
+[unit.maulotaur]
+base = "RS_HereticMaulotaur"
+tint = ["96:111", "160:167"]   # the hammer, hooves and gold bracers
+name = "Maulotaur"
+race = "heretic"
+tier = 3
+cost = 800
+cells = 1
+attr = "Massive"
+avail = []
+front = true
+
+[unit.commonus]
+base = "CQ3_FlemoidusCommonusV3"
+tint = ["112:127"]
+name = "Flemoidus Commonus"
+race = "chex"
+tier = 1
+cost = 25
+cells = 1
+attr = "Light"
+avail = ["snotfolus", "flembrane"]
+front = true
+ooze = true
+
+[unit.bipedicus]
+base = "CQ3_FlemoidusBipedicusV3"
+tint = ["112:127"]
+name = "Flemoidus Bipedicus"
+race = "chex"
+tier = 1
+cost = 30
+cells = 1
+attr = "Light"
+avail = "snotfolus"
+front = true
+ooze = true
+
+[unit.armoredbip]
+base = "CQ3_ArmoredFlemoidusBipedicusV3"
+tint = ["112:127"]
+name = "Armored Bipedicus"
+race = "chex"
+tier = 1
+cost = 55
+cells = 1
+attr = "Armored"
+avail = ["snotfolus", "flembrane"]
+
+# The Flembrane's spitter: CQ3 derives the Quadrumpus from the Armored Bipedicus.
+[unit.quadrumpus]
+base = "CQ3_Quadrumpus"
+tint = ["112:127"]
+name = "Quadrumpus"
+variant_of = "armoredbip"
+race = "chex"
+tier = 1
+cost = 55
+cells = 1
+attr = "Light"
+avail = "flembrane"
+engage = 896
+
+[unit.larva]
+base = "CQ3_Larva"
+tint = ["112:127"]
+name = "Larva"
+race = "chex"
+tier = 2
+cost = 80
+cells = 1
+attr = "Light"
+avail = "snotfolus"
+front = true
+
+[unit.slimequeen]
+base = "RS_ChexSlimeQueen"
+tint = "full"
+name = "Slime Queen"
+race = "chex"
+tier = 2
+cost = 100
+cells = 1
+attr = "Armored"
+avail = ["snotfolus", "flembrane"]
+engage = 768
+
+[unit.cycloptis]
+detector = true
+base = "CQ3_FlemoidusCycloptisCommonusV3"
+tint = ["112:127"]
+name = "Cycloptis"
+race = "chex"
+tier = 2
+cost = 100
+cells = 1
+attr = "Armored"
+avail = ["snotfolus", "flembrane"]
+front = true
+
+[unit.flemmine]
+base = "CQ3_FlemMine"
+tint = ["112:127"]
+name = "Flem Mine"
+race = "chex"
+tier = 2
+cost = 60
+cells = 1
+attr = "Light"
+air = true
+avail = "snotfolus"
+front = true
+
+[unit.stridicus]
+base = "CQ3_FlemoidusStridicus"
+tint = ["112:127"]
+name = "Stridicus"
+race = "chex"
+tier = 3
+cost = 150
+cells = 1
+attr = "Armored"
+avail = "snotfolus"
+front = true
+engage = 512
+
+[unit.supercycloptis]
+base = "CQ3_SuperCycloptis"
+tint = ["112:127"]
+name = "Super Cycloptis"
+race = "chex"
+tier = 3
+cost = 220
+cells = 1
+attr = "Armored"
+air = true
+avail = ["snotfolus", "flembrane"]
+
+[unit.maximus]
+base = "CQ3_FlemoidusMaximus"
+tint = ["112:127"]
+name = "Flemoidus Maximus"
+race = "chex"
+tier = 3
+cost = 400
+cells = 1
+attr = "Armored"
+avail = ["snotfolus", "flembrane"]
+front = true
+
+# 4000 HP is the game's; its 3-ball volley is the game's too (the spec's 5-ball tune-up waits
+# for a balance run).
+[unit.snotfolus]
+base = "CQ3_Snotfolus"
+tint = ["112:127"]
+name = "Lord Snotfolus"
+race = "chex"
+tier = 3
+cost = 850
+cells = 1
+attr = "Massive"
+avail = "snotfolus"
+front = true
+engage = 896
+
+# The CQ3 wall boss walks here (RS_ChexFlembrane: Speed 8). 5000 HP: a wall that must be broken.
+[unit.flembrane]
+base = "RS_ChexFlembrane"
+tint = ["112:127"]
+name = "The Flembrane"
+race = "chex"
+tier = 3
+cost = 750
+cells = 1
+attr = "Massive"
+avail = "flembrane"
+hp = 5000
+front = true
+
+[unit.flembomination]
+base = "RS_ChexFlembomination"
+tint = ["112:127"]
+name = "Flembomination"
+race = "chex"
+tier = 3
+cost = 750
+cells = 1
+attr = "Massive"
+avail = "flembrane"
+engage = 1024
+
+[unit.acolyte]
+base = "RS_StrifeAcolyte"
+tint = ["128:143"]
+name = "Acolyte"
+race = "strife"
+tier = 1
+cost = 45
+cells = 1
+attr = "Light"
+avail = ["programmer", "entity"]
+
+[unit.shadowacolyte]
+cloak = true
+base = "RS_StrifeShadowAcolyte"
+tint = ["128:143"]
+name = "Shadow Acolyte"
+variant_of = "acolyte"
+race = "strife"
+tier = 1
+cost = 45
+cells = 1
+attr = "Light"
+avail = ["programmer", "entity"]
+engage = 640
+
+[unit.stalker]
+base = "RS_StrifeStalker"
+tint = ["80:111"]
+name = "Stalker"
+race = "strife"
+tier = 1
+cost = 90
+cells = 1
+attr = "Armored"
+avail = "programmer"
+front = true
+hp = 160
+shields = 80
+ability = "stalker_blink"
+
+[unit.sentinel]
+base = "Sentinel"
+tint = ["80:111"]
+name = "Sentinel"
+race = "strife"
+tier = 1
+cost = 80
+cells = 1
+attr = "Light"
+air = true
+avail = "entity"
+
+[unit.reaver]
+detector = true
+base = "RS_StrifeReaver"
+explosive = true
+tint = ["80:111"]
+name = "Reaver"
+race = "strife"
+tier = 2
+cost = 100
+cells = 1
+attr = "Armored"
+avail = ["programmer", "entity"]
+front = true
+ability = "jump_jets"   # Captain Toenail's Jump Reaver: research on the ARMY panel
+
+[unit.crusader]
+base = "RS_StrifeCrusader"
+explosive = true
+tint = ["80:111"]
+name = "Crusader"
+race = "strife"
+tier = 2
+cost = 215
+cells = 1
+attr = "Armored"
+avail = "entity"
+front = true
+
+[unit.templar]
+base = "Templar"
+tint = ["128:143"]
+name = "Templar"
+race = "strife"
+tier = 2
+cost = 175
+cells = 1
+attr = "Armored"
+avail = "programmer"
+
+[unit.bishop]
+base = "RS_StrifeBishop"
+explosive = true
+tint = ["80:111"]
+name = "Bishop"
+race = "strife"
+tier = 3
+cost = 210
+cells = 1
+attr = "Armored"
+avail = "programmer"
+engage = 896
+
+[unit.inquisitor]
+base = "RS_StrifeInquisitor"
+explosive = true
+tint = ["80:111"]
+name = "Inquisitor"
+race = "strife"
+tier = 3
+cost = 540
+cells = 1
+attr = "Armored"
+avail = "entity"
+front = true
+engage = 896
+
+[unit.loremaster]
+base = "RS_StrifeLoremaster"
+tint = ["80:111"]
+name = "Loremaster"
+race = "strife"
+tier = 3
+cost = 410
+cells = 1
+attr = "Armored"
+air = true
+avail = "entity"
+
+[unit.alienspectre]
+base = "RS_StrifeSpectre"
+tint = ["80:111"]
+name = "Alien Spectre"
+race = "strife"
+tier = 3
+cost = 490
+cells = 1
+attr = "Armored"
+air = true
+avail = "macil"
+front = true
+
+# The game's 1100 HP is a tier-3 number; raised to 4000 as a tier-5 commander (the Duke bosses' rule).
+[unit.programmer]
+base = "RS_StrifeProgrammer"
+tint = ["80:111"]
+name = "The Programmer"
+race = "strife"
+tier = 3
+cost = 820
+cells = 1
+attr = "Massive"
+air = true
+avail = "programmer"
+hp = 4000
+front = true
+ability = "blink"
+
+# Phase 1 (2500 HP, the game's); its death raises three sub-entities of its owner.
+[unit.entity]
+base = "RS_StrifeEntity"
+tint = ["80:111"]
+name = "The Entity"
+race = "strife"
+tier = 3
+cost = 950
+cells = 1
+attr = "Massive"
+air = true
+avail = "entity"
+front = true
+engage = 896
+rise = "subentity"
+
+# Phase 2: never bought, three rise from the Entity (990 HP each, the game's).
+[unit.subentity]
+base = "RS_StrifeEntitySecond"
+tint = ["80:111"]
+name = "Sub-Entity"
+race = "strife"
+tier = 3
+cost = 300
+cells = 1
+attr = "Massive"
+air = true
+avail = []
+front = true
+
+[unit.rottweiler]
+base = "RS_QuakeDog"
+tint = ["112:127"]
+name = "Rottweiler"
+race = "quake"
+tier = 1
+cost = 30
+cells = 1
+attr = "Light"
+avail = ["chthon", "shub"]
+front = true
+engage = 384
+
+[unit.grunt]
+base = "RS_QuakeGrunt"
+tint = ["112:127"]
+name = "Grunt"
+race = "quake"
+tier = 1
+cost = 35
+cells = 1
+attr = "Light"
+avail = "chthon"
+engage = 640
+
+[unit.qknight]
+base = "RS_QuakeKnight"
+tint = ["112:127"]
+name = "Knight"
+race = "quake"
+tier = 1
+cost = 45
+cells = 1
+attr = "Armored"
+avail = ["chthon", "shub"]
+front = true
+
+# Never dies except to one 60+ blow (QuakeC zombie_pain resets its health on every hit):
+# RS_Quake_Zombie (rs_quake.acs) resets it every tic; hits under 9 are ignored.
+[unit.qzombie]
+base = "RS_QuakeZombie"
+tint = ["112:127"]
+name = "Zombie"
+race = "quake"
+tier = 1
+cost = 36
+cells = 1
+attr = "Light"
+avail = "shub"
+front = true
+engage = 384               # the thrown flesh lands ~370 units out (600 u/s + 200 up, Quake gravity)
+pain_threshold = 8
+spawn_script = "RS_Quake_Zombie"
+
+[unit.qenforcer]
+detector = true
+base = "RS_QuakeEnforcer"
+tint = ["112:127"]
+name = "Enforcer"
+race = "quake"
+tier = 2
+cost = 65
+cells = 1
+attr = "Armored"
+avail = "chthon"
+engage = 768
+
+[unit.scrag]
+detector = true
+base = "RS_QuakeScrag"
+tint = ["112:127"]
+name = "Scrag"
+race = "quake"
+tier = 2
+cost = 60
+cells = 1
+attr = "Light"
+air = true
+avail = "shub"
+engage = 768
+
+[unit.qspawn]
+base = "RS_QuakeSpawn"
+explosive = true
+tint = ["112:127"]
+name = "Spawn"
+race = "quake"
+tier = 2
+cost = 44
+cells = 1
+attr = "Light"
+avail = "shub"
+front = true
+engage = 384
+
+[unit.ogre]
+base = "RS_QuakeOgre"
+tint = ["112:127"]
+name = "Ogre"
+race = "quake"
+tier = 2
+cost = 120
+cells = 1
+attr = "Armored"
+avail = ["chthon", "shub"]
+front = true
+engage = 768
+ground_only = true   # grenades can't hit flyers: ignore air targets like melee units do
+
+[unit.deathknight]
+base = "RS_QuakeDeathKnight"
+tint = ["112:127"]
+name = "Death Knight"
+race = "quake"
+tier = 3
+cost = 150
+cells = 1
+attr = "Armored"
+avail = "chthon"
+front = true
+engage = 768
+
+[unit.fiend]
+base = "RS_QuakeFiend"
+tint = ["112:127"]
+name = "Fiend"
+race = "quake"
+tier = 3
+cost = 165
+cells = 1
+attr = "Armored"
+avail = "shub"
+front = true
+engage = 512
+
+[unit.vore]
+base = "RS_QuakeVore"
+tint = ["112:127"]
+name = "Vore"
+race = "quake"
+tier = 3
+cost = 230
+cells = 1
+attr = "Armored"
+avail = "shub"
+engage = 896
+
+[unit.shambler]
+base = "RS_QuakeShambler"
+tint = ["112:127"]
+name = "Shambler"
+race = "quake"
+tier = 3
+cost = 420
+cells = 1
+attr = "Armored"
+avail = ["chthon", "shub"]
+front = true
+engage = 768
+
+[unit.chthon]
+base = "RS_QuakeChthon"
+tint = ["112:127"]
+name = "Chthon"
+race = "quake"
+tier = 3
+cost = 950
+cells = 1
+attr = "Massive"
+avail = "chthon"
+front = true
+engage = 1024
+
+# Rooted in a fight (RS_Quake_Root, rs_quake.acs), so she engages only at her pulse's reach.
+[unit.shub]
+base = "RS_QuakeShub"
+tint = ["112:127"]
+name = "Shub-Niggurath"
+race = "quake"
+tier = 3
+cost = 800
+cells = 1
+attr = "Massive"
+avail = "shub"
+front = true
+engage = 320
+brood = "qspawn"
+spawn_script = "RS_Quake_Root"
+
+[unit.plateknight]
+base = "RS_QuakeKnightPlated"
+tint = ["112:127"]
+name = "Plated Knight"
+variant_of = "qknight"
+race = "quake"
+tier = 1
+cost = 45
+cells = 1
+attr = "Armored"
+avail = ["chthon", "shub"]
+front = true
+
+[unit.thickshambler]
+base = "RS_QuakeShamblerHide"
+tint = ["112:127"]
+name = "Thick-Hide Shambler"
+variant_of = "shambler"
+race = "quake"
+tier = 3
+cost = 420
+cells = 1
+attr = "Armored"
+avail = ["chthon", "shub"]
+front = true
+engage = 768
+
+[unit.annihilator]
+base = "RS_DoomAnnihilator"
+name = "Cyberdemon"
+variant_of = "cyberdemon"
+race = "doom"
+tier = 3
+cost = 900   # the Cyberdemon's price (was 1200): the upgrade is a one-time 150 fee, not a dearer unit
+cells = 1
+attr = "Massive"
+tint = ["80:111"]
+avail = "cyber"
+engage = 1024
+
+[unit.ettin]
+base = "RS_HexEttin"
+tint = ["80:111"]
+name = "Ettin"
+race = "hexen"
+tier = 1
+cost = 70
+cells = 1
+attr = "Armored"
+avail = ["korax", "heresiarch"]
+front = true
+charge_speed = 14
+
+# Korax's variant unit: a smaller, cheaper Ettin.
+[unit.whelp]
+base = "RS_HexWhelp"
+tint = ["232:239"]
+name = "Ettin Whelp"
+race = "hexen"
+tier = 1
+cost = 40
+cells = 1
+attr = "Light"
+avail = "korax"
+hp = 90
+front = true
+charge_speed = 14
+
+[unit.afrit]
+base = "RS_HexAfrit"
+tint = ["160:167"]
+name = "Afrit"
+race = "hexen"
+tier = 1
+cost = 75
+cells = 1
+attr = "Light"
+air = true
+avail = "heresiarch"
+
+[unit.centaur]
+base = "RS_HexCentaur"
+tint = ["80:111"]
+name = "Centaur"
+race = "hexen"
+tier = 2
+cost = 75
+cells = 1
+attr = "Armored"
+avail = "korax"
+front = true
+
+[unit.reiver]
+detector = true
+base = "RS_HexReiver"
+tint = ["232:239"]
+name = "Reiver"
+race = "hexen"
+tier = 2
+cost = 140
+cells = 1
+attr = "Light"
+air = true
+avail = "korax"
+front = true
+
+[unit.wendigo]
+base = "RS_HexWendigo"
+tint = ["96:111"]
+name = "Wendigo"
+race = "hexen"
+tier = 2
+cost = 110
+cells = 1
+attr = "Light"
+avail = "heresiarch"
+
+[unit.darkbishop]
+detector = true
+base = "RS_HexBishop"
+tint = ["112:127"]
+name = "Dark Bishop"
+race = "hexen"
+tier = 2
+cost = 150
+cells = 1
+attr = "Light"
+air = true
+avail = "heresiarch"
+
+[unit.slaughtaur]
+base = "RS_HexSlaughtaur"
+tint = ["232:239"]
+name = "Slaughtaur"
+race = "hexen"
+tier = 3
+cost = 140
+cells = 1
+attr = "Armored"
+avail = "korax"
+
+[unit.chaosserpent]
+base = "RS_HexSerpent"
+tint = ["152:159"]
+name = "Chaos Serpent"
+race = "hexen"
+tier = 3
+cost = 165
+cells = 1
+attr = "Armored"
+avail = "korax"
+front = true
+
+[unit.brownserpent]
+base = "RS_HexBrownSerpent"
+tint = ["48:79"]
+name = "Brown Chaos Serpent"
+race = "hexen"
+tier = 3
+cost = 165
+cells = 1
+attr = "Armored"
+avail = "heresiarch"
+front = true
+
+[unit.zedek]
+base = "RS_HexZedek"
+tint = ["80:111"]
+name = "Zedek"
+race = "hexen"
+tier = 3
+cost = 550
+cells = 1
+attr = "Armored"
+avail = "heresiarch"
+hp = 800
+front = true
+
+[unit.traductus]
+base = "RS_HexTraductus"
+tint = ["192:207", "240:247"]   # robe and cape span both blue bands; one band left a Red hero reading as Blue
+name = "Traductus"
+race = "hexen"
+tier = 3
+cost = 460
+cells = 1
+attr = "Armored"
+avail = "heresiarch"
+hp = 800
+
+[unit.menelkir]
+base = "RS_HexMenelkir"
+tint = ["192:207", "240:247"]   # robe and cape span both blue bands; one band left a Red hero reading as Blue
+name = "Menelkir"
+race = "hexen"
+tier = 3
+cost = 480
+cells = 1
+attr = "Armored"
+avail = "heresiarch"
+hp = 800
+
+[unit.wyvern]
+base = "RS_HexWyvern"
+tint = ["48:79"]
+name = "Death Wyvern"
+race = "hexen"
+tier = 3
+cost = 330
+cells = 1
+attr = "Armored"
+air = true
+avail = "korax"
+
+[unit.korax]
+base = "RS_HexKorax"
+tint = ["80:111"]
+name = "Korax"
+race = "hexen"
+tier = 3
+cost = 900
+cells = 1
+attr = "Massive"
+avail = "korax"
+front = true
+brood = "ettin"
+
+[unit.heresiarch]
+base = "RS_HexHeresiarch"
+tint = ["80:111", "168:191"]
+name = "The Heresiarch"
+race = "hexen"
+tier = 3
+cost = 850
+cells = 1
+attr = "Massive"
+avail = "heresiarch"
+brood = "darkbishop"
+
+[upgrade.rapid_fire]
+unit = "zombieman"
+name = "Rapid Fire"
+detail = "Zombiemen shoot twice as fast"
+cost = 75
+kind = "attack_speed"
+speed_pct = 50
+
+[upgrade.regeneration]
+unit = "zombieman"
+name = "Regeneration"
+detail = "Zombiemen restore 1 HP per second"
+cost = 75
+kind = "regen"
+heal = 1
+every = 4
+
+[upgrade.fire_spit]
+unit = "firegargoyle"
+name = "Fire Spit"
+detail = "Fire Gargoyles spit fireballs 40% faster"
+cost = 75
+kind = "attack_speed"
+speed_pct = 60
+
+[upgrade.bone_regrowth]
+unit = "warrior"
+name = "Bone Regrowth"
+detail = "Undead Warriors restore 2 HP per second"
+cost = 100
+kind = "regen"
+heal = 2
+every = 4
+
+[unit.lasertank]
+base = "RS_StrifeLaserTank"
+explosive = true
+tint = ["80:111"]
+name = "Laser Tank"
+variant_of = "acolyte"
+race = "strife"
+tier = 2
+cost = 150
+cells = 1
+attr = "Armored"
+avail = ["programmer", "entity"]
+front = true
+hp = 400
+
+[unit.rebel]
+base = "RS_StrifeRebel"
+tint = ["80:111"]
+name = "Rebel"
+race = "strife"
+tier = 1
+cost = 35
+cells = 1
+attr = "Light"
+avail = "macil"
+ability = "stimpack"
+
+# Veteran Training (variant): a three-round burst, then a sidestep that holds fire.
+[unit.eliterebel]
+base = "RS_StrifeEliteRebel"
+tint = ["80:111"]
+name = "Elite Rebel"
+variant_of = "rebel"
+race = "strife"
+tier = 1
+cost = 65
+cells = 1
+attr = "Light"
+avail = "macil"
+ability = "stimpack"
+
+[unit.turncoat]
+base = "RS_StrifeTurncoat"
+tint = ["80:111"]
+name = "Turncoat Guard"
+race = "strife"
+tier = 1
+cost = 50
+cells = 1
+attr = "Light"
+avail = "macil"
+engage = 640   # a 22.5-degree scattergun wastes its pellets past ~600
+
+[unit.shieldrebel]
+base = "RS_StrifeShieldRebel"
+tint = ["80:111"]
+name = "Shield Rebel"
+race = "strife"
+tier = 1
+cost = 85
+cells = 1
+attr = "Armored"
+avail = "macil"
+front = true
+
+[unit.secdrone]
+detector = true
+base = "RS_StrifeSecDrone"
+tint = ["80:111"]
+name = "Security Drone"
+race = "strife"
+tier = 1
+cost = 45
+cells = 1
+attr = "Light"
+air = true
+avail = "macil"
+
+[unit.flamer]
+base = "RS_StrifeFlamer"
+tint = "full"
+name = "Flamer"
+race = "strife"
+tier = 2
+cost = 110
+cells = 1
+attr = "Armored"
+avail = "macil"
+front = true
+hp = 150   # source 100: a short-range front unit must survive the walk in
+close_range = 192   # charges in Fight; flames within 192, a rifle shot every third pass farther out
+close_range_up = ["incinerator_gauntlets", 256]
+
+# Siege Tank: a lob with a minimum range (rifle inside 256), Siege Mortar out to 1600.
+[unit.grenadier]
+base = "RS_StrifeGrenadier"
+tint = ["80:111"]
+name = "Grenadier"
+race = "strife"
+tier = 2
+cost = 100
+cells = 1
+attr = "Light"
+avail = "macil"
+ability = "siege_mortar"
+
+[unit.maulerrebel]
+base = "RS_StrifeMauler"
+tint = ["80:111"]
+name = "Mauler Rebel"
+race = "strife"
+tier = 2
+cost = 100
+cells = 1
+attr = "Light"
+avail = "macil"
+engage = 768
+
+[unit.blackops]
+base = "RS_FrontBlackOps"
+tint = ["80:111"]
+name = "Black Ops"
+race = "strife"
+tier = 2
+cost = 95
+cells = 1
+attr = "Light"
+avail = "macil"
+hp = 120
+
+[unit.commando]
+base = "RS_StrifeCommando"
+tint = ["80:111"]
+name = "Commando"
+race = "strife"
+tier = 3
+cost = 200
+cells = 1
+attr = "Light"
+avail = "macil"
+hp = 200
+brood = "beaconrebel"   # its Teleporter Beacon's three rebels (rs_front.acs RS_Front_Beacon)
+
+[unit.paladin]
+base = "RS_FrontPaladin"
+tint = ["80:111"]
+name = "Paladin"
+race = "strife"
+tier = 3
+cost = 340
+cells = 1
+attr = "Armored"
+avail = "macil"
+front = true
+
+# The commander as a unit (Tychus): walks, stands in the second row (not front), and dies into
+# Macil Unmasked (rise). 2400 + 1400 at -50 % from Normal = 5200 effective HP.
+[unit.macil]
+base = "RS_StrifeMacil"
+tint = ["80:111"]
+name = "Macil"
+race = "strife"
+tier = 3
+cost = 750
+cells = 1
+attr = "Massive"
+avail = "macil"
+hp = 2400
+rise = "macilspectre"
+ability = "battle_cry"   # Front Command (his aura) is his base actor's; Battle Cry is researched
+
+# Phase 2: never bought; rises from Macil.
+[unit.macilspectre]
+base = "RS_StrifeMacilSpectre"
+tint = ["80:111"]
+name = "Macil Unmasked"
+race = "strife"
+tier = 3
+cost = 375
+cells = 1
+attr = "Massive"
+avail = []
+hp = 1400
+
+[upgrade.jetpack]
+unit = "trooper"
+into = "jettrooper"
+name = "Jetpack"
+detail = "Flies on a jetpack: ground melee units cannot reach it"
+kind = "morph"
+
+[upgrade.shroud]
+unit = "demon"
+into = "spectre"
+name = "Spectre Shroud"
+detail = "Demons become Spectres: nearly invisible"
+cost = 100
+kind = "variant"
+
+[upgrade.drone_afterburners]
+unit = "drone"
+name = "Afterburners"
+detail = "Sentry Drones fly 50% faster"
+cost = 75
+kind = "speed"
+speed_pct = 150
+
+[upgrade.blast_charge]
+unit = "drone"
+name = "Blast Charge"
+detail = "Sentry Drone explosions reach 50% farther (160 -> 240)"
+cost = 100
+kind = "token"
+
+[upgrade.nitro_wraps]
+unit = "golem"
+into = "nitrogolem"
+name = "Nitro Wraps"
+detail = "Golems become Nitrogolems: they throw homing skulls"
+cost = 75
+kind = "variant"
+
+[upgrade.fire_wings]
+unit = "gargoyle"
+into = "firegargoyle"
+name = "Fire Wings"
+detail = "Gargoyles become Fire Gargoyles: they spit fireballs"
+cost = 60
+kind = "variant"
+
+[upgrade.devastator_barrage]
+unit = "assaultcmdr"
+name = "Devastator Barrage"
+detail = "Assault Commanders stream Devastator rockets for as long as the target stays in sight"
+cost = 125
+kind = "token"
+
+[upgrade.assault_commando]
+unit = "trooper"
+into = "captain"
+name = "Assault Commando"
+detail = "Plain Assault Troopers become Assault Captains (double laser, one teleport); Jetpack cells stay jetpacks"
+cost = 110
+kind = "variant"
+
+[upgrade.warlord_cape]
+unit = "warrior"
+into = "warlord"
+name = "Warlord Cape"
+detail = "Undead Warriors become Undead Warlords"
+cost = 150
+kind = "variant"
+
+[upgrade.recon_bike]
+unit = "pigcop"
+into = "recon"
+name = "Recon Bike"
+detail = "Rides a flying Recon Patrol Vehicle; shot down, the Pig Cop climbs out"
+kind = "morph"
+
+[upgrade.riot_tank]
+unit = "pigcop"
+into = "tank"
+name = "Riot Tank"
+detail = "Drives a Riot Tank (pistol, lasers, mortars); destroyed, the Pig Cop climbs out"
+kind = "morph"
+
+[upgrade.quad_arms]
+unit = "armoredbip"
+into = "quadrumpus"
+name = "Quad Arms"
+detail = "Armored Bipedicus grow into long-range Quadrumpus spitters"
+cost = 50
+kind = "variant"
+
+[upgrade.shadow_armor]
+unit = "acolyte"
+into = "shadowacolyte"
+name = "Shadow Armor"
+detail = "Acolytes turn near-invisible; enemies aim at them with a wide spread"
+cost = 60
+kind = "variant"
+
+# kind "speed": the units' Speed scales to speed_pct % (spawn and units already on the field).
+# `also`: further unit keys the same purchase covers.
+[upgrade.slime_sprint]
+unit = "commonus"
+also = ["bipedicus", "larva", "cycloptis", "stridicus"]
+name = "Slime Sprint"
+detail = "Flemoid melee units (Commonus, Bipedicus, Larva, Cycloptis, Stridicus) move twice as fast"
+cost = 75
+kind = "speed"
+speed_pct = 200
+
+[upgrade.protozoid_surge]
+unit = "slimer"
+name = "Protozoid Surge"
+detail = "Protozoid Slimers move 60% faster, latching onto shooters before the wave arrives"
+cost = 100
+kind = "speed"
+speed_pct = 160
+
+[upgrade.pack_hunter]
+unit = "rottweiler"
+name = "Pack Hunter"
+detail = "Rottweilers run 20% faster"
+cost = 75
+kind = "speed"
+speed_pct = 120
+
+[upgrade.buckshot]
+unit = "grunt"
+name = "Buckshot"
+detail = "Grunts fire 6 pellets instead of 4"
+cost = 75
+kind = "token"
+
+[upgrade.plate]
+unit = "qknight"
+into = "plateknight"
+name = "Plate"
+detail = "Knights become Plated Knights: 25% more health"
+cost = 60
+kind = "variant"
+
+[upgrade.overcharge]
+unit = "qenforcer"
+name = "Overcharge"
+detail = "Enforcer lasers deal 20 instead of 15"
+cost = 75
+kind = "token"
+
+[upgrade.chainsaw_frenzy]
+unit = "ogre"
+name = "Chainsaw Frenzy"
+detail = "Ogre chainsaw hits deal 30% more"
+cost = 100
+kind = "token"
+
+[upgrade.magic_spray]
+unit = "deathknight"
+name = "Magic Spray"
+detail = "Death Knights cast 8 spikes instead of 6"
+cost = 100
+kind = "token"
+
+[upgrade.thick_hide]
+unit = "shambler"
+into = "thickshambler"
+name = "Thick Hide"
+detail = "Shamblers take 35% of explosion damage instead of 50%"
+cost = 150
+kind = "variant"
+
+[upgrade.hunger]
+unit = "qzombie"
+name = "Hunger"
+detail = "Knocked-down Zombies get up after 2.5 s instead of 5"
+cost = 60
+kind = "token"
+
+[upgrade.acid]
+unit = "scrag"
+name = "Acid"
+detail = "Scrag spikes leave a 2-second acid burn"
+cost = 75
+kind = "token"
+
+[upgrade.volatile]
+unit = "qspawn"
+name = "Volatile"
+detail = "Spawn death blasts deal 160 instead of 120"
+cost = 75
+kind = "token"
+
+[upgrade.rend]
+unit = "fiend"
+name = "Rend"
+detail = "Fiend leaps hit for 60-70 instead of 40-50"
+cost = 100
+kind = "token"
+
+[upgrade.twin_pod]
+unit = "vore"
+name = "Twin Pod"
+detail = "Vores fire two homing voreballs"
+cost = 125
+kind = "token"
+
+[upgrade.magma_core]
+unit = "chthon"
+name = "Magma Core"
+detail = "Chthon's lava balls blast 25% harder"
+cost = 150
+kind = "token"
+
+[upgrade.eldritch_pulse]
+unit = "shub"
+name = "Eldritch Pulse"
+detail = "Shub-Niggurath's pulse deals 62 instead of 50"
+cost = 150
+kind = "token"
+
+[upgrade.bloodlust]
+unit = "demon"
+also = ["spectre"]
+name = "Bloodlust"
+detail = "Demons and Spectres heal 40% of every bite's damage"
+cost = 100
+kind = "lifesteal"
+pct = 40
+
+[upgrade.hellforged_plating]
+unit = "hellknight"
+name = "Hellforged Plating"
+detail = "Hell Knights take 25% less damage"
+cost = 150
+kind = "armor"
+armor_pct = 25
+
+[upgrade.baron_plating]
+unit = "baron"
+name = "Hellforged Plating"
+detail = "Barons of Hell take 25% less damage"
+cost = 150
+kind = "armor"
+armor_pct = 25
+
+[upgrade.iron_mail]
+unit = "warlord"
+name = "Iron Mail"
+detail = "Undead Warlords take 25% less damage"
+cost = 150
+kind = "armor"
+armor_pct = 25
+
+[upgrade.battle_armor]
+unit = "battlelord"
+name = "Battle Armor"
+detail = "Battlelords take 25% less damage"
+cost = 150
+kind = "armor"
+armor_pct = 25
+
+[upgrade.hardened_slime]
+unit = "stridicus"
+also = ["maximus"]
+name = "Hardened Slime"
+detail = "Stridicus and Flemoidus Maximus take 25% less damage"
+cost = 150
+kind = "armor"
+armor_pct = 25
+
+[upgrade.order_plating]
+unit = "crusader"
+also = ["inquisitor"]
+name = "Order Plating"
+detail = "Crusaders and Inquisitors take 25% less damage"
+cost = 150
+kind = "armor"
+armor_pct = 25
+
+[upgrade.tough_hide]
+unit = "shambler"
+also = ["thickshambler", "deathknight"]
+name = "Tough Hide"
+detail = "Shamblers and Death Knights take 25% less damage"
+cost = 150
+kind = "armor"
+armor_pct = 25
+
+# Community-mod borrowings (src/CREDINFO). Appended last so earlier upgrade indices
+# (rs_test_unitup) stay put.
+[upgrade.annihilator]
+unit = "cyberdemon"
+into = "annihilator"
+name = "Annihilator Arm"
+detail = "Cyberdemons get a second rocket arm: paired volleys, half of them homing (same price per Cyberdemon)"
+cost = 150
+kind = "variant"
+
+[upgrade.flail]
+unit = "ettin"
+name = "Flail"
+detail = "Ettin maces hit 25% harder"
+cost = 75
+kind = "token"
+
+[upgrade.ettin_hide]
+unit = "ettin"
+name = "Thick Hide"
+detail = "Ettins take 17% less damage (20% more effective health)"
+cost = 100
+kind = "armor"
+armor_pct = 17
+
+[upgrade.pack]
+unit = "whelp"
+name = "Pack"
+detail = "Ettin Whelps run 15% faster"
+cost = 50
+kind = "speed"
+speed_pct = 115
+
+[upgrade.tower_shield]
+unit = "centaur"
+name = "Tower Shield"
+detail = "A wounded Centaur's raised shield lasts longer (0.7 s -> 1.3 s)"
+cost = 75
+kind = "token"
+
+[upgrade.soul_drain]
+unit = "reiver"
+name = "Soul Drain"
+detail = "Reiver bites heal 35% of their damage"
+cost = 100
+kind = "lifesteal"
+pct = 35
+
+[upgrade.frostbite]
+unit = "wendigo"
+name = "Frostbite"
+detail = "Wendigo ice slows by 50% instead of 30%"
+cost = 75
+kind = "token"
+
+[upgrade.seeker_swarm]
+unit = "darkbishop"
+name = "Seeker Swarm"
+detail = "Dark Bishops cast 5 seekers instead of 3"
+cost = 100
+kind = "token"
+
+[upgrade.ember_splash]
+unit = "afrit"
+name = "Ember Splash"
+detail = "A dying Afrit bursts for 20 in 64"
+cost = 60
+kind = "token"
+
+[upgrade.twin_bolt]
+unit = "slaughtaur"
+name = "Twin Bolt"
+detail = "Slaughtaurs fire 3 bolts a volley instead of 2"
+cost = 100
+kind = "token"
+
+[upgrade.hellfire]
+unit = "chaosserpent"
+name = "Hellfire"
+detail = "Chaos Serpent fireballs blast for 20 in 48"
+cost = 100
+kind = "token"
+
+[upgrade.hellfire_brown]
+unit = "brownserpent"
+name = "Hellfire"
+detail = "Brown Chaos Serpent fireballs blast for 20 in 48"
+cost = 100
+kind = "token"
+
+[upgrade.quietus]
+unit = "zedek"
+name = "Quietus"
+detail = "Zedek throws 4 Quietus blades a swing instead of 3"
+cost = 150
+kind = "token"
+
+[upgrade.wraithverge]
+unit = "traductus"
+name = "Wraithverge"
+detail = "Traductus casts 3 seeking spirits instead of 2"
+cost = 150
+kind = "token"
+
+[upgrade.bloodscourge]
+unit = "menelkir"
+name = "Bloodscourge"
+detail = "Menelkir casts 3 Bloodscourge balls instead of 2"
+cost = 150
+kind = "token"
+
+[upgrade.inferno]
+unit = "wyvern"
+name = "Inferno"
+detail = "Death Wyvern breath throws 5 fireballs instead of 3"
+cost = 125
+kind = "token"
+
+[upgrade.six_arms]
+unit = "korax"
+name = "Six Arms"
+detail = "Korax fires 5 missiles a volley instead of 4"
+cost = 150
+kind = "token"
+
+[upgrade.spinning_spheres]
+unit = "heresiarch"
+name = "Spinning Spheres"
+detail = "The Heresiarch's reflection lasts 8 s instead of 5"
+cost = 150
+kind = "token"
+
+[upgrade.laser_tank]
+unit = "acolyte"
+into = "lasertank"
+name = "Laser Tank"
+detail = "Drives a Laser Tank: four paired laser cannons and a close-range mortar"
+kind = "morph"
+
+[upgrade.veteran_training]
+unit = "rebel"
+into = "eliterebel"
+name = "Veteran Training"
+detail = "Rebels become Elite Rebels: a three-round burst, then a sidestep that dodges slow shots"
+cost = 75
+kind = "variant"
+
+[upgrade.incinerator_gauntlets]
+unit = "flamer"
+name = "Incinerator Gauntlets"
+detail = "Flamers flame from 256 instead of 192, and their flames splash 80 instead of 48"
+cost = 100
+kind = "token"
+
+[upgrade.overcharged_lens]
+unit = "paladin"
+name = "Overcharged Lens"
+detail = "The last bolt of each Paladin burst rips through every enemy in its line"
+cost = 125
+kind = "token"
+
+[unit.fireflyarmored]
+base = "RS_DukeFireflyArmored"
+explosive = true
+tint = ["80:111"]
+name = "Armored Firefly"
+variant_of = "firefly"
+race = "duke"
+tier = 2
+cost = 70
+hp = 220
+cells = 1
+attr = "Armored"
+avail = "queen"
+
+[unit.fireflyvolatile]
+base = "RS_DukeFireflyVolatile"
+explosive = true
+tint = ["80:111"]
+name = "Volatile Firefly"
+variant_of = "firefly"
+race = "duke"
+tier = 2
+cost = 50   # the base's price: 60 fielded 10 to the base's 12 per 600 g and lost
+hp = 120
+cells = 1
+attr = "Light"
+avail = "queen"
+
+# The Commando's Teleporter Beacon rebels (rs_front.acs): never bought, 20 s each, no bounty.
+# Appended last so earlier unit indices stay put.
+[unit.beaconrebel]
+base = "RS_StrifeRebel"
+tint = ["80:111"]
+name = "Beacon Rebel"
+race = "strife"
+tier = 1
+cost = 35
+cells = 1
+attr = "Light"
+avail = []
+bounty = false
+
+[upgrade.reinforced_plating]
+unit = "firefly"
+into = "fireflyarmored"
+name = "Reinforced Plating"
+detail = "Firefly Troopers become Armored Fireflies: 220 HP (120) (instead of Volatile Fuel)"
+cost = 75
+kind = "variant"
+
+[upgrade.volatile_fuel]
+unit = "firefly"
+into = "fireflyvolatile"
+name = "Volatile Fuel"
+detail = "Firefly Troopers become Volatile Fireflies: they drop where they die and blow up fast, 130 out to 192 (90 out to 128) (instead of Reinforced Plating)"
+cost = 75
+kind = "variant"
+
+[upgrade.seeker_rockets]
+unit = "overlord"
+name = "Seeker Rockets"
+detail = "Overlord rockets home in on their target"
+cost = 150
+kind = "token"
+
+[upgrade.shrink_flight]
+unit = "firefly"
+also = ["fireflyarmored", "fireflyvolatile"]
+name = "Shrink Flight"
+detail = "Firefly Troopers shrink into fireflies to fly over the front at distant targets, and hover to throw fireballs"
+cost = 75
+kind = "token"
+
+[upgrade.shield_bash]
+unit = "shieldrebel"
+name = "Shield Bash"
+detail = "When the shield drops, enemies within 96 are shoved away and take 10"
+cost = 75
+kind = "token"
+
+[upgrade.concussive_shells]
+unit = "turncoat"
+name = "Concussive Shells"
+detail = "Each scattergun pellet that hits slows its target 40 % for 1 s (not Massive units)"
+cost = 75
+kind = "token"
+
+[upgrade.kd8_charge]
+unit = "blackops"
+name = "KD8 Charge"
+detail = "The Black Ops grenade also knocks enemies back"
+cost = 75
+kind = "token"
+
+[unit.tyrant]
+base = "RS_DoomTyrant"
+name = "Tyrant"
+race = "doom"
+tier = 3
+cost = 550
+cells = 1
+attr = "Armored"
+tint = ["80:111", "112:127"]   # the gun arm and leg plates (6 %), the green belt and tubes (3 %)
+avail = "vassago"
+engage = 1024
+requires = "lor"
+
+[commander.vassago]
+name = "Vassago"
+race = "doom"
+icon = "vassago"
+role = "A standard Doom army of Legacy of Rust monsters, with a Demon front and the Tyrant as its heavy."
+requires = "lor"
+
+# Ghoul: 3 x d8 balls (13.5) every 16 + 6 tics = 21.5 DPS, 50 HP: sqrt = 32.8, 50 g -> 1.52.
+[unit.ghoul]
+base = "RS_DoomGhoul"
+name = "Ghoul"
+race = "doom"
+tier = 1
+cost = 50
+cells = 1
+attr = "Light"
+tint = ["80:111"]   # the skull (87 % grey); the red eyes stay red
+air = true
+avail = "vassago"
+requires = "lor"
+
+# Banshee: flying kamikaze, 100 on contact and 128 in 128 when it dies (both Explosive). Priced
+# with the other kamikazes (Spawn 44 at tier 2, Sentry Drone 80).
+[unit.banshee]
+base = "RS_DoomBanshee"
+name = "Banshee"
+race = "doom"
+tier = 2
+cost = 60
+cells = 1
+attr = "Light"
+tint = ["168:191"]   # the red body (85 %)
+air = true
+explosive = true
+frenzy = false   # one blast, as the Protozoid Slimer
+avail = "vassago"
+front = true
+requires = "lor"
+
+# Shocktrooper: three PlasmaBalls (3 x 22.5) every 28 + 6 tics = 69.5 DPS on 100 HP: sqrt x 0.8
+# (fast shots) = 74.6, 120 g -> 1.61.
+[unit.shocktrooper]
+base = "RS_DoomShocktrooper"
+name = "Shocktrooper"
+race = "doom"
+tier = 1
+cost = 120
+cells = 1
+attr = "Light"
+tint = ["144:159"]   # the olive armour (31 %)
+avail = "vassago"
+requires = "lor"
+
+# Mindweaver: the Spider Mastermind's gun on 500 HP (Mastermind paper DPS 118): sqrt = 243,
+# 340 g -> 1.40.
+[unit.mindweaver]
+detector = true
+base = "RS_DoomMindweaver"
+name = "Mindweaver"
+race = "doom"
+tier = 2
+cost = 340
+cells = 1
+attr = "Armored"
+tint = ["80:111"]   # the legs and gun (36 %), as the Arachnotron
+avail = "vassago"
+requires = "lor"
+
+# Vassago, the commander unit: the source's 1000 HP x 3 (the Spider Mastermind's 3000); flame 22.5
+# a hit every 24 + 6 tics plus its burning patch (10 pulses of up to 10 in 128 over 132 tics, ~60
+# to a unit standing in it): ~90 DPS, spread. sqrt(3000 x 90) = 520, 800 g -> 1.54.
+[unit.vassago]
+base = "RS_DoomVassago"
+name = "Vassago"
+race = "doom"
+tier = 3
+cost = 800
+cells = 1
+attr = "Massive"
+hp = 3000
+tint = ["80:111"]   # the grey hide and skull (32 %)
+avail = "vassago"
+requires = "lor"
+
+[upgrade.plasma_overload]
+unit = "shocktrooper"
+name = "Plasma Overload"
+detail = "Shocktroopers fire their volleys a quarter faster"
+cost = 75
+kind = "attack_speed"
+speed_pct = 75
+requires = "lor"
+
+[upgrade.mindweaver_plating]
+unit = "mindweaver"
+name = "Chitin Plating"
+detail = "Mindweavers take 25% less damage"
+cost = 150
+kind = "armor"
+armor_pct = 25
+requires = "lor"
+
+[upgrade.incendiary_shells]
+unit = "shotgunguy"
+name = "Incendiary Shells"
+detail = "Each pellet that hits burns 2 HP a second for 5 s; burns stack"
+cost = 125
+kind = "dot"
+dot_damage = 2
+dot_period = 35
+dot_tics = 175
+
+[commander.phobos]
+name = "Phobos"
+race = "doom"
+icon = "phobos"
+role = "An all-hero army: Phobos, one of a kind, leads Outlaws that are bought in numbers."
+passive = "First One's Free: the first hero you place costs half."
+first_half = true   # the first hero placed costs half (Phobos, for the AI); no hero_cap: only Phobos is unique
+
+[unit.phobos]
+base = "RS_HeroPhobos"
+spawn_script = "RS_Hero_Link"   # Squad Link (upgrade); Pipe Bomb is his base actor's
+name = "Phobos"
+race = "heroes"
+tier = 1
+cost = 400
+cells = 1
+attr = "Armored"
+tint = ["80:111"]   # his grey spiked armour (47 %); the orange skin stays
+avail = "phobos"
+unique = true
+hero = true
+front = true
+
+[unit.crash]
+base = "RS_HeroCrash"
+spawn_script = "RS_Hero_Medic"   # Field Heal
+name = "Crash"
+race = "heroes"
+tier = 1
+cost = 325
+cells = 1
+attr = "Armored"
+tint = ["80:111"]   # her grey suit (55 %)
+avail = "phobos"
+hero = true
+
+# Tactician (Sirius, turrets): 3 x 5 every 14 tics = 37 DPS, 470 HP, and about 1.4 sentries of 23
+# DPS and 150 HP in a long fight: sqrt(610 x 69) = 205, 400 g -> 1.95. brood_cap: sentries per player.
+[unit.tactician]
+base = "RS_HeroTactician"
+spawn_script = "RS_Hero_Tactician"   # Sentry Drop
+brood = "sentrygun"
+brood_cap = 8
+name = "Tactician"
+race = "heroes"
+tier = 2
+cost = 400
+cells = 1
+attr = "Armored"
+tint = ["80:111"]   # the grey armour plates (21 %)
+avail = "phobos"
+hero = true
+
+# Terminator (Rattlesnake, the marauder: the ranged bruiser of the front row): 3 plasma balls every
+# 47 tics = 50 DPS + the Grenade Salvo (16), 720 HP: sqrt = 218, 450 g -> 2.1.
+[unit.terminator]
+base = "RS_HeroTerminator"
+name = "Terminator"
+race = "heroes"
+tier = 2
+cost = 450
+cells = 1
+attr = "Armored"
+tint = ["80:111"]   # the mech's grey hull (46 %)
+avail = "phobos"
+hero = true
+front = true
+
+# Vanguard (Cannonball, the tank; a placeholder name for the old Terminator art): 4 x 7 every
+# 24 tics = 41 DPS, 1200 HP: sqrt = 222, 375 g -> 1.7, and Heavy Impact's charge and stun. Tier 3.
+[unit.vanguard]
+base = "RS_HeroVanguard"
+name = "Vanguard"
+race = "heroes"
+tier = 3
+cost = 375
+cells = 1
+attr = "Armored"
+tint = ["112:127"]   # the green armour (27 %)
+avail = "phobos"
+hero = true
+front = true
+engage = 640
+
+# Scouter (Crooked Sam, the reaper: fast, fragile, single-target damage): one slug of 60 every
+# 30 tics = 70 DPS + the Demolition Charge (12), 300 HP: sqrt = 157, 275 g -> 1.75: priced to be
+# bought in numbers, and he fights from 896, a step in front of the 1024 line.
+[unit.scouter]
+detector = true
+base = "RS_HeroScouter"
+name = "Scouter"
+race = "heroes"
+tier = 2
+cost = 275
+cells = 1
+attr = "Armored"
+tint = ["160:167"]   # the yellow armour (28 %)
+avail = "phobos"
+hero = true
+engage = 896
+
+# The Tactician's auto-sentry: never bought; dropped in a fight, stands 25 s (rs_heroes.acs).
+[unit.sentrygun]
+base = "RS_HeroSentry"
+spawn_script = "RS_Hero_Sentry"
+name = "Auto-Sentry"
+race = "heroes"
+tier = 2
+cost = 60
+cells = 1
+attr = "Light"
+tint = ["112:127"]   # the green housing (16 %)
+avail = []
+bounty = false
+
+[upgrade.squad_link]
+unit = "phobos"
+name = "Squad Link"
+detail = "+10% damage per other hero of yours within 512, up to +40%"
+cost = 150
+kind = "token"
+
+[upgrade.twin_beam]
+unit = "crash"
+name = "Twin Beam"
+detail = "Field Heal restores 48 HP (30) out to 384 (256)"
+cost = 125
+kind = "token"
+
+[upgrade.auto_loader]
+unit = "tactician"
+also = ["sentrygun"]
+name = "Auto-Loader"
+detail = "Tacticians and their sentries fire a quarter faster"
+cost = 125
+kind = "attack_speed"
+speed_pct = 75
+
+[upgrade.frag_shells]
+unit = "terminator"
+name = "Frag Shells"
+detail = "Grenade Salvo blasts for 30 within 128 (20 within 64)"
+cost = 150
+kind = "token"
+
+[upgrade.ablative_plating]
+unit = "vanguard"
+name = "Ablative Plating"
+detail = "Vanguards take 25% less damage"
+cost = 150
+kind = "armor"
+armor_pct = 25
+
+[upgrade.ap_slugs]
+unit = "scouter"
+name = "AP Slugs"
+detail = "Slugs deal 90 (60) to Armored and Massive targets"
+cost = 125
+kind = "token"
+
+[commander.maulotaur]
+name = "The Maulotaur"
+race = "heretic"
+icon = "highlord"
+role = "One hero bought in wave 1, the Maulotaur Highlord, fed by the army behind him."
+passive = "Empower: the Highlord hits harder for every unit of his army near him. Sacrifice: below half health he eats a Golem to heal."
+
+[unit.highlord]
+base = "RS_MaulHighlord"
+tint = ["96:111", "160:167"]
+name = "Maulotaur Highlord"
+race = "heretic"
+tier = 1
+cost = 300
+cells = 1
+attr = "Massive"
+avail = "maulotaur"
+front = true
+engage = 384                # he closes in before he fights, so his army ends up behind him, not in front
+threat = 640                # ...but an enemy this near comes first, before a far target such as the Bastion
+unique = true
+spawn_script = "RS_Maul_Hero"
+note = "below half health he sacrifices a Golem within 1024 to heal 200. Golems only."
+
+[unit.golemghost]
+cloak = "ghost_veil"
+detector = true
+base = "RS_MaulGolemGhost"
+gib = true
+tint = "full"
+name = "Golem"
+race = "heretic"
+tier = 1
+cost = 50
+cells = 1
+attr = "Light"
+avail = "maulotaur"
+hp = 90
+note = "the only unit the Highlord and the Blood Disciples sacrifice. While he fights, those 640 behind him walk back; those ahead keep advancing."
+
+[unit.nitroghost]
+variant_of = "golemghost"
+cloak = "ghost_veil"
+detector = true
+base = "RS_MaulNitroGhost"
+gib = true
+tint = ["144:146"]          # the light wraps, as the Nitrogolem
+name = "Nitrogolem"
+race = "heretic"
+tier = 1
+cost = 50
+cells = 1
+attr = "Light"
+avail = "maulotaur"
+
+# The Slayer uses red axes against Armored and Massive targets and green axes against the rest.
+[unit.warriorghost]
+cloak = "wraith_veil"
+base = "RS_MaulWarriorGhost"
+tint = ["96:111"]           # helmet, pauldrons, breastplate, greaves, as the Undead Warrior
+name = "Undead Warrior"
+race = "heretic"
+tier = 1
+cost = 150
+cells = 1
+attr = "Armored"
+avail = "maulotaur"
+front = true
+ability = "phase_blink"     # the Slayer's: onto its target, the next strike within 8 s double
+
+# Ascendant: a flying caster wholly in the owner's colour. Mind Blast (150 for 50 mana), and
+# Blood Rite: out of mana in a fight it sacrifices a Golem of its owner to refill.
+[unit.blooddisciple]
+base = "RS_MaulBloodDisciple"
+gib = true
+tint = "full"
+name = "Blood Disciple"
+race = "heretic"
+tier = 2
+cost = 150
+cells = 1
+attr = "Light"
+air = true
+avail = "maulotaur"
+ability = "mind_blast"
+spawn_script = "RS_Maul_Rite"
+
+# Vanguard: the roster's only splash (fire balls that burst, 24 within 96).
+[unit.emberdragon]
+base = "RS_MaulEmberDragon"
+tint = "full"
+name = "Ember Weredragon"
+race = "heretic"
+tier = 3
+cost = 250
+cells = 1
+attr = "Armored"
+avail = "maulotaur"
+
+# Wrathwalker: one 60-damage bolt a pass from 1024, 120 against buildings.
+[unit.wrathlich]
+base = "RS_MaulWrathLich"
+tint = ["144:167"]          # the gold crown and horn bands, as the Iron Lich
+name = "Wrath Lich"
+race = "heretic"
+tier = 3
+cost = 330
+cells = 1
+attr = "Armored"
+avail = "maulotaur"
+engage = 1024
+
+[upgrade.soul_absorption]
+unit = "highlord"
+name = "Soul Absorption"
+detail = "The Highlord heals 20 each time an enemy unit dies within 512 of him"
+cost = 100
+kind = "token"
+
+[upgrade.destruction_wave]
+unit = "highlord"
+name = "Destruction Wave"
+detail = "The Highlord's floor fire comes as a wave of three runners instead of one"
+cost = 150
+kind = "token"
+
+[upgrade.ghost_skulls]
+unit = "golemghost"
+into = "nitroghost"
+name = "Ghost Skulls"
+detail = "Golems become Nitrogolems: they throw homing skulls at ground and air, and a hit takes 15% more damage for 3 s"
+cost = 75
+kind = "variant"
+
+[upgrade.blood_shields]
+unit = "golemghost"
+also = ["nitroghost"]
+name = "Blood Shields"
+detail = "Golems take 30% less damage"
+cost = 75
+kind = "armor"
+armor_pct = 30
+
+[upgrade.soul_augmentation]
+unit = "golemghost"
+also = ["nitroghost"]
+name = "Soul Augmentation"
+detail = "A sacrificed Golem heals the Highlord 300 instead of 200, and a Blood Disciple 100"
+cost = 100
+kind = "token"
+
+[upgrade.power_overwhelming]
+unit = "blooddisciple"
+name = "Power Overwhelming"
+detail = "Each Blood Rite makes that Disciple's Mind Blast 25% stronger, up to +100%"
+cost = 50
+kind = "token"
+
+[upgrade.fusion_mortars]
+unit = "emberdragon"
+name = "Fusion Mortars"
+detail = "Ember Weredragons hit Armored and Massive targets twice as hard (fire ball 8-64)"
+cost = 100
+kind = "token"
+
+[upgrade.matter_dispersion]
+unit = "emberdragon"
+name = "Matter Dispersion"
+detail = "Ember Weredragons' fire balls burst 50% wider (within 144 instead of 96)"
+cost = 100
+kind = "token"
+
+[upgrade.rapid_power_cycling]
+unit = "wrathlich"
+name = "Rapid Power Cycling"
+detail = "Wrath Liches fire a third faster"
+cost = 100
+kind = "attack_speed"
+speed_pct = 75
+
+[upgrade.mass_resurrection]
+unit = "archvile"
+name = "Mass Resurrection"
+detail = "Each raise brings back every allied corpse within 384 of the Arch-vile, not just one within 256"
+cost = 150
+kind = "token"
+
+[upgrade.infernal_reach]
+unit = "archvile"
+name = "Infernal Reach"
+detail = "Arch-viles attack from 1152 instead of 896"
+cost = 100
+kind = "token"
+
+[upgrade.earthbreaker]
+unit = "highlord"
+name = "Earthbreaker"
+detail = "The Highlord attacks a third faster; at 3+ enemies bunched by his target he dashes in and slams: 150 in 256, knocked back (every 6 s)"
+cost = 200
+kind = "attack_speed"
+speed_pct = 75
+tier = 3
+
+[upgrade.ghost_veil]
+unit = "golemghost"
+also = ["nitroghost"]
+name = "Ghost Veil"
+detail = "Golems (both forms) become Golem Ghosts, Cloaked: enemy shots pass through them until the enemy fields a detector"
+cost = 100
+kind = "token"
+tier = 2
+
+[upgrade.wraith_veil]
+unit = "warriorghost"
+name = "Wraith Veil"
+detail = "Undead Warriors become Undead Warrior Ghosts, Cloaked: enemy shots pass through them until the enemy fields a detector"
+cost = 100
+kind = "token"
+tier = 2

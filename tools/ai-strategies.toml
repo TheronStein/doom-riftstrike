@@ -1,0 +1,60 @@
+# Doctrine priorities for the bot decision loop. The first entry is the default.
+
+[[doctrine]]
+key = "balanced"
+name = "Balanced"
+# Today's AI: a random personality, counters, massing, tech in rotation (rs_ai.acs).
+
+[[doctrine]]
+key = "rush"
+name = "Rush"
+# Buy inexpensive units early to exploit the income pause during geyser construction.
+style = "rusher"
+low_w = 30
+tier_w = -4
+max_gas = 1
+max_tier = 2
+goal_pct = 0
+
+[[doctrine]]
+key = "greedy"
+name = "Greedy"
+style = "economist"
+tier_w = 8
+goal_pct = 60
+
+[[doctrine]]
+key = "air"
+name = "Air"
+style = "balanced"
+air_w = 60
+melee_w = -15
+
+[[doctrine]]
+key = "mass"
+name = "Mass core"
+style = "balanced"
+mass_w = 40
+mass_cap = 12
+unitup_x = 1
+counter_pct = 30
+
+[[doctrine]]
+key = "boss"
+name = "Heavy tech"
+# Fast tiers and saving for the top units (the Technologist schedule, always a goal unit): few,
+# very strong units. Tests whether an opening is ahead before the bosses arrive.
+style = "technologist"
+tier_w = 25
+low_w = -10
+goal_pct = 100
+
+[[doctrine]]
+key = "allin"
+name = "All-in"
+style = "rusher"
+low_w = 30
+tier_w = -4
+max_gas = 0
+max_tier = 2
+goal_pct = 0

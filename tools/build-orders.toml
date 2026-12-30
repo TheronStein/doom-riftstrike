@@ -1,0 +1,206 @@
+# Each ordered list of purchases is one wave. The then field selects the subsequent doctrine.
+
+[[order]]
+key = "shotgun-gas"
+name = "Shotguns, gas, tier"
+then = "balanced"
+waves = [
+  ["shotgunguy x8"],                      # wave 1: Spider / Cyberdemon roster (Doom)
+  ["gas", "shotgunguy x2"],               # wave 2
+  ["tier", "upgrade ranged"],             # wave 3
+  ["shotgunguy x4"],                      # wave 4
+]
+
+[[order]]
+key = "imp-allin"
+name = "Imp all-in"
+then = "rush"
+waves = [
+  ["imp x8"],
+  ["imp x4"],
+  ["imp x4", "upgrade ranged"],
+  ["imp x6"],
+]
+
+# The Vassago commander (Legacy of Rust; left out without the rerelease's id1.wad). A plain
+# opening to watch every unit: Ghouls and Shocktroopers, Demons in front, then tiers 2 and 3.
+[[order]]
+key = "vassago-standard"
+name = "Vassago standard"
+requires = "lor"
+then = "balanced"
+waves = [
+  ["demon x2", "ghoul x3", "shocktrooper x2"],                  # wave 1
+  ["gas", "ghoul x2"],                                          # wave 2
+  ["tier", "shocktrooper x2"],                                  # wave 3
+  ["banshee x3", "upgrade ranged"],                             # wave 4
+  ["mindweaver"],                                               # wave 5
+  ["tier", "banshee x2"],                                       # wave 6
+  ["mindweaver", "unitup Plasma Overload"],                     # wave 7
+  ["vassago"],                                                  # wave 8
+  ["tyrant"],                                                   # wave 9
+]
+
+[[order]]
+key = "cyber-greedy2"
+name = "Cyberdemon: 2 gas, greedy"
+then = "greedy"
+waves = [
+  ["gas", "gas", "imp x3", "shotgunguy x2"],
+]
+
+[[order]]
+key = "cyber-allin0"
+name = "Cyberdemon: No gas, all-in"
+then = "allin"
+waves = [
+  ["imp x5", "shotgunguy x5"],
+]
+
+[[order]]
+key = "cyber-rush1"
+name = "Cyberdemon: 1 gas, rush"
+then = "rush"
+waves = [
+  ["gas", "imp x4", "shotgunguy x4"],
+]
+
+[[order]]
+key = "cyber-std1"
+name = "Cyberdemon: 1 gas, standard"
+then = "balanced"
+waves = [
+  ["gas", "imp x4", "shotgunguy x4"],
+]
+
+[[order]]
+key = "spider-greedy2"
+name = "Spider: 2 gas, greedy"
+then = "greedy"
+waves = [
+  ["gas", "gas", "chaingunner x2", "zombieman x2"],
+]
+
+[[order]]
+key = "spider-allin0"
+name = "Spider: No gas, all-in"
+then = "allin"
+waves = [
+  ["chaingunner x2", "demon x2", "zombieman x3"],
+]
+
+[[order]]
+key = "spider-rush1"
+name = "Spider: 1 gas, rush"
+then = "rush"
+waves = [
+  ["gas", "chaingunner x2", "demon", "zombieman x4"],
+]
+
+[[order]]
+key = "spider-std1"
+name = "Spider: 1 gas, standard"
+then = "balanced"
+waves = [
+  ["gas", "chaingunner x2", "demon", "zombieman x4"],
+]
+
+[[order]]
+key = "emperor-greedy2"
+name = "Emperor: 2 gas, greedy"
+then = "greedy"
+waves = [
+  ["gas", "gas", "pigcop x3"],
+]
+
+[[order]]
+key = "emperor-allin0"
+name = "Emperor: No gas, all-in"
+then = "allin"
+waves = [
+  ["pigcop x6"],
+]
+
+[[order]]
+key = "emperor-rush1"
+name = "Emperor: 1 gas, rush"
+then = "rush"
+waves = [
+  ["gas", "pigcop x5"],
+]
+
+[[order]]
+key = "emperor-std1"
+name = "Emperor: 1 gas, standard"
+then = "balanced"
+waves = [
+  ["gas", "pigcop x5"],
+]
+
+[[order]]
+key = "queen-greedy2"
+name = "Queen: 2 gas, greedy"
+then = "greedy"
+waves = [
+  ["gas", "gas", "trooper x7", "jettrooper"],
+]
+
+[[order]]
+key = "queen-allin0"
+name = "Queen: No gas, all-in"
+then = "allin"
+waves = [
+  ["trooper x10", "jettrooper x3"],
+]
+
+[[order]]
+key = "queen-rush1"
+name = "Queen: 1 gas, rush"
+then = "rush"
+waves = [
+  ["gas", "trooper x8", "jettrooper x3"],
+]
+
+[[order]]
+key = "queen-std1"
+name = "Queen: 1 gas, standard"
+then = "balanced"
+waves = [
+  ["gas", "trooper x8", "jettrooper x3"],
+]
+
+# Phobos, the hero commander: Phobos himself first, at half price, then one hero of each role,
+# the Scouter twice (the others are bought in numbers; only Phobos is unique). Paced for base
+# income (120 gold a wave at first, about 180 with one geyser), so an empty wave saves for the
+# next buy. After wave 15 the balanced AI goes on: copies, gear and research.
+[[order]]
+key = "phobos-standard"
+name = "Phobos standard"
+then = "balanced"
+waves = [
+  ["phobos"],                       # wave 1: 200 with the discount
+  ["crash"],                        # wave 2: the medic
+  ["tier"],                         # wave 3
+  ["gas"],                          # wave 4
+  [],                               # wave 5
+  ["scouter"],                      # wave 6: the damage
+  ["scouter"],                      # wave 7
+  [],                               # wave 8
+  ["terminator"],                   # wave 9: the bruiser, in front
+  [],                               # wave 10
+  ["tactician"],                    # wave 11: sentries
+  [],                               # wave 12
+  ["tier"],                         # wave 13: tier 3 for the tank (the research lands before wave 15)
+  [],                               # wave 14
+  ["vanguard"],                     # wave 15
+]
+
+[[order]]
+key = "maulotaur-hero"
+name = "Maulotaur: hero first"
+then = "balanced"
+waves = [
+  ["highlord", "golemghost x3"],          # wave 1: 300 + 150 of the first wave's ~466 gold
+  ["gas", "golemghost"],                  # wave 2
+  ["golemghost x2", "warriorghost"],      # wave 3
+]
